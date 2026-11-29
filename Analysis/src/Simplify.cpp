@@ -5,9 +5,8 @@
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Clone.h"
 #include "Luau/Common.h"
-#include "Luau/DenseHash2.h"
+#include "Luau/DenseHash.h"
 #include "Luau/RecursionCounter.h"
-#include "Luau/Set.h"
 #include "Luau/Type.h"
 #include "Luau/TypeArena.h"
 #include "Luau/TypeIds.h"
@@ -16,22 +15,20 @@
 
 #include <algorithm>
 
-LUAU_FASTFLAG(LuauSolverV2)
 LUAU_DYNAMIC_FASTINTVARIABLE(LuauSimplificationComplexityLimit, 8)
 LUAU_DYNAMIC_FASTINTVARIABLE(LuauTypeSimplificationIterationLimit, 128)
-LUAU_FASTFLAGVARIABLE(LuauCheckReadTyWhenRelatingExtern)
 
 namespace Luau
 {
 
-using SimplifierSeenSet = Set<std::pair<TypeId, TypeId>, TypePairHash>;
+using SimplifierSeenSet = DenseHashSet<std::pair<TypeId, TypeId>, TypePairHash>;
 
 struct TypeSimplifier
 {
     NotNull<BuiltinTypes> builtinTypes;
     NotNull<TypeArena> arena;
 
-    DenseHashSet2<TypeId> blockedTypes;
+    DenseHashSet<TypeId> blockedTypes;
 
     int recursionDepth = 0;
 
@@ -65,15 +62,15 @@ struct TypeSimplifier
 
     TypeId simplify(TypeId ty);
 
-    TypeId simplify(TypeId ty, DenseHashSet2<TypeId>& seen);
+    TypeId simplify(TypeId ty, DenseHashSet<TypeId>& seen);
 
     std::optional<TypeId> intersectOne(TypeId target, TypeId discriminant) const;
 
     std::optional<TypeId> subtractOne(TypeId target, TypeId discriminant) const;
 
-    std::optional<Property> intersectProperty(const Property& target, const Property& discriminant, DenseHashSet2<TypeId>& seen) const;
+    std::optional<Property> intersectProperty(const Property& target, const Property& discriminant, DenseHashSet<TypeId>& seen) const;
 
-    std::optional<TypeId> intersectWithSimpleDiscriminant(TypeId target, TypeId discriminant, DenseHashSet2<TypeId>& seen) const;
+    std::optional<TypeId> intersectWithSimpleDiscriminant(TypeId target, TypeId discriminant, DenseHashSet<TypeId>& seen) const;
 
     std::optional<TypeId> intersectWithSimpleDiscriminant(TypeId target, TypeId discriminant) const;
 };
@@ -187,14 +184,9 @@ Relation relateTableToExternType(const TableType* table, const ExternType* cls, 
     {
         if (auto propInExternType = lookupExternTypeProp(cls, name))
         {
-            if (FFlag::LuauCheckReadTyWhenRelatingExtern)
-            {
-                // If either of these properties are disjoint read-write or write-only, bail.
-                if (!(prop.isReadOnly() || prop.isShared()) || !(propInExternType->isReadOnly() || propInExternType->isShared()))
-                    return Relation::Intersects;
-            }
-            else
-                LUAU_ASSERT(prop.readTy && propInExternType->readTy);
+            // If either of these properties are disjoint read-write or write-only, bail.
+            if (!(prop.isReadOnly() || prop.isShared()) || !(propInExternType->isReadOnly() || propInExternType->isShared()))
+                return Relation::Intersects;
             // For all examples, consider:
             //
             //  declare extern type Foobar with
@@ -405,7 +397,7 @@ Relation relateTables(const TableType* leftTable, const TableType* rightTable, S
     if (relate(leftTable->indexer->indexType, rightTable->indexer->indexType, seen) != Relation::Coincident)
         return Relation::Intersects;
 
-    if (relate(leftTable->indexer->indexType, rightTable->indexer->indexType, seen) != Relation::Coincident)
+    if (relate(leftTable->indexer->indexResultType, rightTable->indexer->indexResultType, seen) != Relation::Coincident)
         return Relation::Intersects;
 
     return hasSubset ? Relation::Subset : Relation::Coincident;
@@ -423,7 +415,7 @@ Relation relate(TypeId left, TypeId right, SimplifierSeenSet& seen)
         return Relation::Coincident;
 
     std::pair<TypeId, TypeId> typePair{left, right};
-    if (!seen.insert(typePair))
+    if (!seen.try_insert(typePair))
     {
         // TODO: is this right at all?
         // The thinking here is that this is a cycle if we get here, and therefore its coincident.
@@ -527,7 +519,6 @@ Relation relate(TypeId left, TypeId right, SimplifierSeenSet& seen)
     }
     else if (auto ut = get<UnionType>(right))
     {
-        std::vector<Relation> opts;
         for (TypeId part : ut)
         {
             Relation r = relate(left, part, seen);
@@ -818,7 +809,7 @@ TypeId TypeSimplifier::intersectFromParts(TypeIds parts)
             return builtinTypes->neverType;
 
         // At this point, source will contain some intersection, and dest will contain
-        // the intersection we want to retain for the next interation.
+        // the intersection we want to retain for the next iteration.
 
         // We swap the two, so that we can use `source` as the basis for the next iteration.
         std::swap(source, dest);
@@ -1340,7 +1331,7 @@ std::optional<TypeId> TypeSimplifier::basicIntersect(TypeId left, TypeId right)
 
     if (const auto [lt, rt] = get2<TableType, TableType>(left, right); lt && rt)
     {
-        if (1 == lt->props.size())
+        if (1 == lt->props.size() && lt->state == TableState::Sealed)
         {
             const auto [propName, leftProp] = *begin(lt->props);
             const bool leftPropIsRefinable = leftProp.isShared() || leftProp.isReadOnly();
@@ -1358,15 +1349,23 @@ std::optional<TypeId> TypeSimplifier::basicIntersect(TypeId left, TypeId right)
                 case Relation::Coincident:
                     return right;
                 case Relation::Subset:
-                    if (1 == rt->props.size() && leftProp.isShared())
+                {
+                    // If T <: U, L = { x: T, ... }, R = { read x: U, ... }
+                    //
+                    // Then L & R == L
+                    //
+                    // This also holds if L is exact.
+                    const bool rightIsSimple = 1 == rt->props.size() && !rt->indexer.has_value();
+                    if (rightIsSimple && leftProp.isShared())
                         return left;
                     break;
+                }
                 default:
                     break;
                 }
             }
         }
-        else if (1 == rt->props.size())
+        else if (1 == rt->props.size() && rt->state == TableState::Sealed)
             return basicIntersect(right, left);
 
         // If two tables have disjoint properties and indexers, we can combine them.
@@ -1669,11 +1668,11 @@ TypeId TypeSimplifier::union_(TypeId left, TypeId right)
 
 TypeId TypeSimplifier::simplify(TypeId ty)
 {
-    DenseHashSet2<TypeId> seen;
+    DenseHashSet<TypeId> seen;
     return simplify(ty, seen);
 }
 
-TypeId TypeSimplifier::simplify(TypeId ty, DenseHashSet2<TypeId>& seen)
+TypeId TypeSimplifier::simplify(TypeId ty, DenseHashSet<TypeId>& seen)
 {
     RecursionLimiter limiter("TypeSimplifier::simplify", &recursionDepth, 60);
 
@@ -1716,7 +1715,7 @@ TypeId TypeSimplifier::simplify(TypeId ty, DenseHashSet2<TypeId>& seen)
 namespace
 {
 
-bool isSimpleDiscriminant(TypeId ty, DenseHashSet2<TypeId>& seen)
+bool isSimpleDiscriminant(TypeId ty, DenseHashSet<TypeId>& seen)
 {
     ty = follow(ty);
     // If we *ever* see a recursive type, bail right away, clearly that is
@@ -1748,7 +1747,7 @@ bool isSimpleDiscriminant(TypeId ty, DenseHashSet2<TypeId>& seen)
  */
 bool isSimpleDiscriminant(TypeId ty)
 {
-    DenseHashSet2<TypeId> seenSet;
+    DenseHashSet<TypeId> seenSet;
     return isSimpleDiscriminant(ty, seenSet);
 }
 
@@ -1794,7 +1793,7 @@ std::optional<TypeId> TypeSimplifier::subtractOne(TypeId target, TypeId discrimi
     }
 }
 
-std::optional<Property> TypeSimplifier::intersectProperty(const Property& target, const Property& discriminant, DenseHashSet2<TypeId>& seen) const
+std::optional<Property> TypeSimplifier::intersectProperty(const Property& target, const Property& discriminant, DenseHashSet<TypeId>& seen) const
 {
     // NOTE: I invite the reader to refactor the below code as a fun coding
     // exercise. It looks ugly to me, but I don't think we can make it
@@ -1833,7 +1832,7 @@ std::optional<Property> TypeSimplifier::intersectProperty(const Property& target
     return {prop};
 }
 
-std::optional<TypeId> TypeSimplifier::intersectWithSimpleDiscriminant(TypeId target, TypeId discriminant, DenseHashSet2<TypeId>& seen) const
+std::optional<TypeId> TypeSimplifier::intersectWithSimpleDiscriminant(TypeId target, TypeId discriminant, DenseHashSet<TypeId>& seen) const
 {
     if (seen.contains(target))
         return std::nullopt;
@@ -1982,7 +1981,7 @@ std::optional<TypeId> TypeSimplifier::intersectWithSimpleDiscriminant(TypeId tar
 
 std::optional<TypeId> TypeSimplifier::intersectWithSimpleDiscriminant(TypeId target, TypeId discriminant) const
 {
-    DenseHashSet2<TypeId> seenSet;
+    DenseHashSet<TypeId> seenSet;
     return intersectWithSimpleDiscriminant(target, discriminant, seenSet);
 }
 
@@ -2037,6 +2036,15 @@ std::optional<TypeId> intersectWithSimpleDiscriminant(
     TypeSimplifier s{builtinTypes, arena};
 
     return s.intersectWithSimpleDiscriminant(target, discriminant);
+}
+
+SimplifyResult simplifyWithUnionOfNegation(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena, TypeId target, TypeId toBeNegated)
+{
+    TypeSimplifier s{builtinTypes, arena};
+
+    TypeId res = s.union_(target, s.mkNegation(follow(toBeNegated)));
+
+    return SimplifyResult{res, std::move(s.blockedTypes)};
 }
 
 

@@ -257,12 +257,7 @@ TEST_CASE_FIXTURE(Fixture, "substitution_skip_failure")
 
     ModulePtr currentModule = std::make_shared<Module>(std::make_shared<TypeArena>());
     Anyification anyification(
-        currentModule->internalTypes.get(),
-        getFrontend().globals.globalScope,
-        getBuiltins(),
-        &getFrontend().iceHandler,
-        getBuiltins()->anyType,
-        getBuiltins()->anyTypePack
+        currentModule->internalTypes.get(), getFrontend().globals.globalScope, getBuiltins(), &ice, getBuiltins()->anyType, getBuiltins()->anyTypePack
     );
     std::optional<TypeId> any = anyification.substitute(root);
 
@@ -432,7 +427,7 @@ TEST_CASE("proof_that_isBoolean_uses_all_of")
 
 TEST_CASE("content_reassignment")
 {
-    Type myAny{AnyType{}, /*presistent*/ true};
+    Type myAny{AnyType{}, /*persistent*/ true};
     myAny.documentationSymbol = "@global/any";
 
     TypeArena arena;

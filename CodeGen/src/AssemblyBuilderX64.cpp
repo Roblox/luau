@@ -6,8 +6,6 @@
 #include <stdarg.h>
 #include <stdio.h>
 
-LUAU_FASTFLAGVARIABLE(LuauCodegenRexWidth)
-
 namespace Luau
 {
 namespace CodeGen
@@ -173,28 +171,22 @@ void AssemblyBuilderX64::mov(OperandX64 lhs, OperandX64 rhs)
     {
         SizeX64 size = lhs.base.size;
 
-        if (!FFlag::LuauCodegenRexWidth)
-            placeRex(lhs.base);
-
         if (size == SizeX64::byte)
         {
-            if (FFlag::LuauCodegenRexWidth)
-                placeRex(lhs.base);
+            placeRex(lhs.base);
             place(OP_PLUS_REG(0xb0, lhs.base.index));
             placeImm8(rhs.imm);
         }
         else if (size == SizeX64::word)
         {
             place(0x66);
-            if (FFlag::LuauCodegenRexWidth)
-                placeRex(lhs.base);
+            placeRex(lhs.base);
             place(OP_PLUS_REG(0xb8, lhs.base.index));
             placeImm16(rhs.imm);
         }
         else if (size == SizeX64::dword)
         {
-            if (FFlag::LuauCodegenRexWidth)
-                placeRex(lhs.base);
+            placeRex(lhs.base);
             place(OP_PLUS_REG(0xb8, lhs.base.index));
             placeImm32(rhs.imm);
         }
@@ -202,8 +194,7 @@ void AssemblyBuilderX64::mov(OperandX64 lhs, OperandX64 rhs)
         {
             CODEGEN_ASSERT(size == SizeX64::qword);
 
-            if (FFlag::LuauCodegenRexWidth)
-                placeRex(lhs.base);
+            placeRex(lhs.base);
             place(OP_PLUS_REG(0xb8, lhs.base.index));
             placeImm64(rhs.imm);
         }
@@ -212,13 +203,9 @@ void AssemblyBuilderX64::mov(OperandX64 lhs, OperandX64 rhs)
     {
         SizeX64 size = lhs.memSize;
 
-        if (!FFlag::LuauCodegenRexWidth)
-            placeRex(lhs);
-
         if (size == SizeX64::byte)
         {
-            if (FFlag::LuauCodegenRexWidth)
-                placeRex(lhs);
+            placeRex(lhs);
             place(0xc6);
             placeModRegMem(lhs, 0, /*extraCodeBytes=*/1);
             placeImm8(rhs.imm);
@@ -226,8 +213,7 @@ void AssemblyBuilderX64::mov(OperandX64 lhs, OperandX64 rhs)
         else if (size == SizeX64::word)
         {
             place(0x66);
-            if (FFlag::LuauCodegenRexWidth)
-                placeRex(lhs);
+            placeRex(lhs);
             place(0xc7);
             placeModRegMem(lhs, 0, /*extraCodeBytes=*/2);
             placeImm16(rhs.imm);
@@ -236,8 +222,7 @@ void AssemblyBuilderX64::mov(OperandX64 lhs, OperandX64 rhs)
         {
             CODEGEN_ASSERT(size == SizeX64::dword || size == SizeX64::qword);
 
-            if (FFlag::LuauCodegenRexWidth)
-                placeRex(lhs);
+            placeRex(lhs);
             place(0xc7);
             placeModRegMem(lhs, 0, /*extraCodeBytes=*/4);
             placeImm32(rhs.imm);
@@ -593,6 +578,21 @@ void AssemblyBuilderX64::bsf(RegisterX64 dst, OperandX64 src)
     place(0x0f);
     place(0xbc);
     placeRegAndModRegMem(dst, src);
+    commit();
+}
+
+void AssemblyBuilderX64::bts(OperandX64 dst, RegisterX64 src)
+{
+    if (logText)
+        log("bts", dst, src);
+
+    CODEGEN_ASSERT(src.size == SizeX64::dword || src.size == SizeX64::qword);
+    CODEGEN_ASSERT(dst.cat == CategoryX64::reg ? dst.base.size == src.size : dst.memSize == src.size);
+
+    placeRex(src, dst);
+    place(0x0f);
+    place(0xab);
+    placeRegAndModRegMem(src, dst);
     commit();
 }
 

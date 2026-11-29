@@ -20,7 +20,9 @@ namespace A64
 enum FeaturesA64
 {
     Feature_JSCVT = 1 << 0,
-    Feature_AdvSIMD = 1 << 1
+    Feature_AdvSIMD = 1 << 1,
+    Feature_PtrAuthRet = 1 << 2,  // Sign/authenticate return addresses (pacibsp/retab)
+    Feature_PtrAuthCall = 1 << 3, // Sign/authenticate C function pointers (blraaz)
 };
 
 class AssemblyBuilderA64
@@ -38,7 +40,7 @@ public:
     void movn(RegisterA64 dst, uint16_t src, int shift = 0);
     void movk(RegisterA64 dst, uint16_t src, int shift = 0);
 
-    // Arithmetics
+    // Arithmetic
     void add(RegisterA64 dst, RegisterA64 src1, RegisterA64 src2, int shift = 0);
     void add(RegisterA64 dst, RegisterA64 src1, uint16_t src2);
     void sub(RegisterA64 dst, RegisterA64 src1, RegisterA64 src2, int shift = 0);
@@ -133,6 +135,10 @@ public:
     void blr(RegisterA64 src);
     void ret();
 
+    // Pointer Authentication (PAC)
+    void pacibsp();
+    void retab();
+
     // Conditional control flow
     void b(ConditionA64 cond, Label& label);
     void cbz(RegisterA64 src, Label& label);
@@ -170,6 +176,7 @@ public:
     void fsqrt(RegisterA64 dst, RegisterA64 src);
     void fsub(RegisterA64 dst, RegisterA64 src1, RegisterA64 src2);
     void faddp(RegisterA64 dst, RegisterA64 src);
+    void faddp(RegisterA64 dst, RegisterA64 src1, RegisterA64 src2);
     void fmla(RegisterA64 dst, RegisterA64 src1, RegisterA64 src2);
 
     // Vector component manipulation
@@ -257,7 +264,7 @@ private:
     void placeB(const char* name, Label& label, uint8_t op);
     void placeBC(const char* name, Label& label, uint8_t op, uint8_t cond);
     void placeBCR(const char* name, const char* nameInv, Label& label, uint8_t op, RegisterA64 cond);
-    void placeBR(const char* name, RegisterA64 src, uint32_t op);
+    void placeBR(const char* name, RegisterA64 src, uint32_t op, uint32_t op4 = 0);
     void placeBTR(const char* name, const char* nameInv, Label& label, uint8_t op, RegisterA64 cond, uint8_t bit);
     void placeADR(const char* name, RegisterA64 dst, uint8_t op);
     void placeADR(const char* name, RegisterA64 dst, uint8_t op, Label& label);

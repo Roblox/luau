@@ -107,7 +107,7 @@ LDFLAGS=
 
 # some gcc versions treat var in `if (type var = val)` as unused
 # some gcc versions treat variables used in constexpr if blocks as unused
-# some gcc versions warn maybe uninitalized on optional<std::string> members on structs
+# some gcc versions warn maybe uninitialized on optional<std::string> members on structs
 ifeq ($(findstring g++,$(shell $(CXX) --version)),g++)
 	CXXFLAGS+=-Wno-unused
 	CXXFLAGS+=-Wno-maybe-uninitialized
@@ -193,7 +193,7 @@ $(ANALYZE_CLI_TARGET): LDFLAGS+=-lpthread
 fuzz-proto fuzz-prototest: LDFLAGS+=$(LPROTOBUF)
 
 # pseudo targets
-.PHONY: all test clean coverage format luau-size aliases build-mutator-libs
+.PHONY: all test golden clean coverage format luau-size aliases build-mutator-libs
 
 # Explicitly make 'all' the default goal ensuring that even if targets are added before 'all', they won't
 # implicitly become the default target built by make.
@@ -203,8 +203,12 @@ all: $(REPL_CLI_TARGET) $(ANALYZE_CLI_TARGET) $(TESTS_TARGET) aliases
 
 aliases: $(EXECUTABLE_ALIASES)
 
-test: $(TESTS_TARGET) $(TEST_LINK_VM_TARGET) $(TEST_LINK_CODEGEN_TARGET)
+test: $(TESTS_TARGET) $(TEST_LINK_VM_TARGET) $(TEST_LINK_CODEGEN_TARGET) golden
 	$(TESTS_TARGET) $(TESTS_ARGS)
+
+golden: luau luau-analyze
+	python3 -m tools.golden.selftest --luau $(abspath luau) --luau-analyze $(abspath luau-analyze)
+	python3 -m tools.golden --luau $(abspath luau) --luau-analyze $(abspath luau-analyze)
 
 conformance: $(TESTS_TARGET)
 	$(TESTS_TARGET) $(TESTS_ARGS) -ts=Conformance

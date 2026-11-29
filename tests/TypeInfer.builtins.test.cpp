@@ -11,7 +11,7 @@
 using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
-LUAU_FASTFLAG(LuauNewTypePathErrorMessages)
+LUAU_FASTFLAG(DebugLuauBufferVectorLibrary)
 
 TEST_SUITE_BEGIN("BuiltinTests");
 
@@ -351,7 +351,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "lua_51_exported_globals_all_exist")
         local v_gcinfo = gcinfo
         local v_pairs = pairs
         local v_rawget = rawget
-        local v_loadstring = loadstring
+        --local v_loadstring = loadstring
         local v_ipairs = ipairs
         local v__VERSION = _VERSION
         --local v_dofile = dofile
@@ -388,9 +388,9 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "setmetatable_on_union_of_tables")
 
     LUAU_REQUIRE_NO_ERRORS(result);
     if (!FFlag::DebugLuauForceOldSolver)
-        CHECK("{ @metatable {  }, A } | { @metatable {  }, B }" == toString(requireTypeAlias("X")));
+        CHECK("setmetatable<A, {  }> | setmetatable<B, {  }>" == toString(requireTypeAlias("X")));
     else
-        CHECK("{ @metatable {|  |}, A } | { @metatable {|  |}, B }" == toString(requireTypeAlias("X")));
+        CHECK("setmetatable<A, {|  |}> | setmetatable<B, {|  |}>" == toString(requireTypeAlias("X")));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "table_insert_correctly_infers_type_of_array_2_args_overload")
@@ -525,6 +525,23 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "buffer_is_a_type")
 
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK("buffer" == toString(requireType("b")));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "buffer_vector_functions_have_vector_types")
+{
+    ScopedFastFlag bufferVectorLibrary{FFlag::DebugLuauBufferVectorLibrary, true};
+
+    CheckResult result = check(R"(
+        local b = buffer.create(24)
+        local v2 = buffer.readvectorf32x2(b, 0)
+        local v3 = buffer.readvectorf32x3(b, 0)
+        buffer.writevectorf32x2(b, 0, vector.create(1, 2))
+        buffer.writevectorf32x3(b, 0, vector.create(1, 2, 3))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK("vector" == toString(requireType("v2")));
+    CHECK("vector" == toString(requireType("v3")));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "coroutine_resume_anything_goes")
@@ -1029,18 +1046,11 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "tonumber_returns_optional_number_type")
 
     if (!FFlag::DebugLuauForceOldSolver)
     {
-        if (FFlag::LuauNewTypePathErrorMessages)
-            CHECK_EQ(
-                "Expected this to be 'number', but got 'number?'; \n"
-                "`nil` is not a subtype of `number`",
-                toString(result.errors[0])
-            );
-        else
-            CHECK_EQ(
-                "Expected this to be 'number', but got 'number?'; \n"
-                "the 2nd component of the union is `nil`, which is not a subtype of `number`",
-                toString(result.errors[0])
-            );
+        CHECK_EQ(
+            "Expected this to be 'number', but got 'number?'; \n"
+            "`nil` is not a subtype of `number`",
+            toString(result.errors[0])
+        );
     }
     else
     {
@@ -1672,14 +1682,16 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "string_find_should_not_crash")
 {
     ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
 
-    LUAU_REQUIRE_NO_ERRORS(check(R"(
+    CheckResult result = check(R"(
         local function StringSplit(input, separator)
             string.find(input, separator)
             if not separator then
                 separator = "%s+"
             end
         end
-    )"));
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "table_dot_clone_type_states")

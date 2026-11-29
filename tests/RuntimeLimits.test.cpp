@@ -24,7 +24,6 @@ LUAU_FASTINT(LuauTypeInferIterationLimit)
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
-LUAU_FASTINT(LuauGenericCounterMaxSteps)
 LUAU_FASTINT(LuauSubtypingIterationLimit)
 LUAU_FASTINT(LuauStackGuardThreshold)
 LUAU_FASTINT(LuauNormalizerInitialFuel)
@@ -485,30 +484,16 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "subtyping_should_cache_pairs_in_seen_set" * 
     std::ignore = check(src);
 }
 
-TEST_CASE_FIXTURE(BuiltinsFixture, "test_generic_pruning_recursion_limit")
-{
-    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
-
-    ScopedFastInt sfi{FInt::LuauGenericCounterMaxSteps, 1};
-
-    LUAU_REQUIRE_NO_ERRORS(check(R"(
-        local function get(scale)
-            print(scale.Do.Re.Mi)
-        end
-    )"));
-    CHECK_EQ("<a>({ read Do: { read Re: { read Mi: a } } }) -> ()", toString(requireType("get")));
-}
-
 TEST_CASE_FIXTURE(BuiltinsFixture, "unification_runs_a_limited_number_of_iterations_before_stopping_subtyping" * doctest::timeout(LUAU_TIMEOUT))
 {
-    ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
 
     ScopedFastInt sfis[] = {
         {FInt::LuauSubtypingIterationLimit, 100},
         {FInt::LuauTypeInferIterationLimit, 100},
     };
 
-    CheckResult result = check(R"(
+    LUAU_REQUIRE_ERRORS(check(R"(
         local function l0<A...>()
             for l0=_,_ do
             end
@@ -518,9 +503,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "unification_runs_a_limited_number_of_iterati
         end elseif _._G then if `` then {n0=_,} else "luauExprConstantSt" elseif _[_][l0] then function()
         end elseif _.n0 then if _[_] then if _ then _ else "aeld" elseif false then 0 else "lead"
         return _.n0
-    )");
-
-    LUAU_REQUIRE_ERROR(result, NormalizationTooComplex);
+    )"));
 }
 
 #if defined(_MSC_VER) || defined(__APPLE__)

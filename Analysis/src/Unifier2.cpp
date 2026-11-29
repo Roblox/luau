@@ -2,6 +2,7 @@
 
 #include "Luau/Unifier2.h"
 
+#include "Luau/BuiltinTypeFunctions.h"
 #include "Luau/Instantiation.h"
 #include "Luau/Instantiation2.h"
 #include "Luau/Scope.h"
@@ -23,8 +24,7 @@ LUAU_FASTINT(LuauTypeInferRecursionLimit)
 
 LUAU_DYNAMIC_FASTINTVARIABLE(LuauUnifierRecursionLimit, 100)
 
-LUAU_FASTFLAG(LuauHigherOrderGenericInference)
-LUAU_FASTFLAG(LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier)
+LUAU_FASTFLAGVARIABLE(LuauEarlyExitUnifierInstantiation)
 
 namespace Luau
 {
@@ -121,7 +121,7 @@ Unifier2::Unifier2(
     NotNull<BuiltinTypes> builtinTypes,
     NotNull<Scope> scope,
     NotNull<InternalErrorReporter> ice,
-    DenseHashSet2<const void*>* uninhabitedTypeFunctions
+    DenseHashSet<const void*>* uninhabitedTypeFunctions
 )
     : arena(arena)
     , builtinTypes(builtinTypes)
@@ -175,13 +175,6 @@ UnifyResult Unifier2::unify_(TypeId subTy, TypeId superTy)
     if (subTy == superTy)
         return UnifyResult::Ok;
 
-    // We have potentially done some unifications while dispatching either `SubtypeConstraint` or `PackSubtypeConstraint`,
-    // so rather than implementing backtracking or traversing the entire type graph multiple times, we could push
-    // additional constraints as we discover blocked types along with their proper bounds.
-    //
-    // But we exclude these two subtyping patterns, they are tautological:
-    //   - never <: *blocked*
-    //   - *blocked* <: unknown
     if ((isIrresolvable(subTy) || isIrresolvable(superTy)) && !get<NeverType>(subTy) && !get<UnknownType>(superTy))
     {
         if (uninhabitedTypeFunctions && (uninhabitedTypeFunctions->contains(subTy) || uninhabitedTypeFunctions->contains(superTy)))
@@ -214,15 +207,24 @@ UnifyResult Unifier2::unify_(TypeId subTy, TypeId superTy)
 
     auto subUnion = get<UnionType>(subTy);
     auto superUnion = get<UnionType>(superTy);
+
+    auto subIntersection = get<IntersectionType>(subTy);
+    auto superIntersection = get<IntersectionType>(superTy);
+
+    // As per MLStruct, we probably want to prioritize
+    //
+    //  (A | B | C) <: T
+    //  T <: (D & E & F)
+    //
+    // ... as these are the two cases for which decomposition is
+    // always correct without backtracking.
+
     if (subUnion)
         return unify_(subUnion, superTy);
     else if (superUnion)
         return unify_(subTy, superUnion);
 
-    auto subIntersection = get<IntersectionType>(subTy);
-    auto superIntersection = get<IntersectionType>(superTy);
-
-    if (FFlag::LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier && subIntersection && superIntersection)
+    if (subIntersection && superIntersection)
         return unify_(subIntersection, superIntersection);
     else if (subIntersection)
         return unify_(subIntersection, superTy);
@@ -305,6 +307,12 @@ template TypePackId Unifier2::instantiateWithBoundTypes(TypePackId ty);
 template<typename TID>
 TID Unifier2::instantiateWithBoundTypes(TID ty)
 {
+    // If `genericSubstitutions` and `genericPackSubstitutions` are both empty,
+    // then we don't need to do any instantiation for `ty`, we can return it
+    // immediately.
+    if (FFlag::LuauEarlyExitUnifierInstantiation && genericSubstitutions.empty() && genericPackSubstitutions.empty())
+        return ty;
+
     Replacer r{arena, NotNull{&genericSubstitutions}, NotNull{&genericPackSubstitutions}};
     if (auto newTy = r.substitute(ty))
         return *newTy;
@@ -576,9 +584,12 @@ UnifyResult Unifier2::unify_(TableType* subTable, const TableType* superTable)
         result &= unify_(subTable->indexer->indexType, superTable->indexer->indexType);
         result &= unify_(subTable->indexer->indexResultType, superTable->indexer->indexResultType);
 
-        // FIXME: We can probably do something more efficient here.
-        result &= unify_(superTable->indexer->indexType, subTable->indexer->indexType);
-        result &= unify_(superTable->indexer->indexResultType, subTable->indexer->indexResultType);
+        if (!superTable->indexer->isReadOnly && !subTable->indexer->isReadOnly)
+        {
+            // FIXME: We can probably do something more efficient here.
+            result &= unify_(superTable->indexer->indexType, subTable->indexer->indexType);
+            result &= unify_(superTable->indexer->indexResultType, subTable->indexer->indexResultType);
+        }
     }
 
     if (!subTable->indexer && subTable->state == TableState::Unsealed && superTable->indexer)
@@ -594,15 +605,12 @@ UnifyResult Unifier2::unify_(TableType* subTable, const TableType* superTable)
          * same indexer.
          */
 
-        TypeId indexType = superTable->indexer->indexType;
-        if (TypeId* subst = genericSubstitutions.find(indexType))
-            indexType = *subst;
+        subTable->indexer = TableIndexer{
+            instantiateWithBoundTypes(superTable->indexer->indexType),
+            instantiateWithBoundTypes(superTable->indexer->indexResultType),
+        };
 
-        TypeId indexResultType = superTable->indexer->indexResultType;
-        if (TypeId* subst = genericSubstitutions.find(indexResultType))
-            indexResultType = *subst;
-
-        subTable->indexer = TableIndexer{indexType, indexResultType};
+        subTable->indexer->isReadOnly = superTable->indexer->isReadOnly;
     }
 
     return result;
@@ -785,137 +793,71 @@ UnifyResult Unifier2::unify_(TypePackId subTp, TypePackId superTp)
         return tp;
     };
 
-    if (FFlag::LuauHigherOrderGenericInference)
+    auto subIter = begin(subTp);
+    const auto subEnd = end(subTp);
+    auto superIter = begin(superTp);
+    const auto superEnd = end(superTp);
+
+    while (subIter != subEnd && superIter != superEnd)
     {
-        auto subIter = begin(subTp);
-        const auto subEnd = end(subTp);
-        auto superIter = begin(superTp);
-        const auto superEnd = end(superTp);
+        unify_(*subIter, *superIter);
+        ++subIter;
+        ++superIter;
+    }
 
-        while (subIter != subEnd && superIter != superEnd)
+    // If we have hit the end of one OR the other iter, and if that ended
+    // iter points at a variadic pack, expand it out.  Note that, if both
+    // packs have variadic tails, we do not expand.
+    if (subIter == subEnd && superIter != superEnd && subIter.tail())
+    {
+        if (auto vtp = get<VariadicTypePack>(follow(*subIter.tail())))
         {
-            unify_(*subIter, *superIter);
-            ++subIter;
-            ++superIter;
-        }
-
-        // If we have hit the end of one OR the other iter, and if that ended
-        // iter points at a variadic pack, expand it out.  Note that, if both
-        // packs have variadic tails, we do not expand.
-        if (subIter == subEnd && superIter != superEnd && subIter.tail())
-        {
-            if (auto vtp = get<VariadicTypePack>(follow(*subIter.tail())))
+            while (superIter != superEnd)
             {
-                while (superIter != superEnd)
-                {
-                    unify_(vtp->ty, *superIter);
-                    ++superIter;
-                }
+                unify_(vtp->ty, *superIter);
+                ++superIter;
             }
         }
-        if (superIter == superEnd && subIter != subEnd && superIter.tail())
+    }
+    if (superIter == superEnd && subIter != subEnd && superIter.tail())
+    {
+        if (auto vtp = get<VariadicTypePack>(follow(*superIter.tail())))
         {
-            if (auto vtp = get<VariadicTypePack>(follow(*superIter.tail())))
+            while (subIter != subEnd)
             {
-                while (subIter != subEnd)
-                {
-                    unify_(*subIter, vtp->ty);
-                    ++subIter;
-                }
+                unify_(*subIter, vtp->ty);
+                ++subIter;
             }
         }
-
-        if (subIter == subEnd && superIter == superEnd)
-        {
-            auto subTail = subIter.tail();
-            auto superTail = superIter.tail();
-
-            if (!subTail && !superTail)
-                return UnifyResult::Ok;
-
-            return deferOrUnify(maybeReplaceTail(subTail), maybeReplaceTail(superTail));
-        }
-        else if (subIter == subEnd)
-        {
-            LUAU_ASSERT(superIter != superEnd);
-            TypePackId newSub = maybeReplaceTail(subIter.tail());
-            TypePackId newSuper = makeTail(superIter, superEnd);
-
-            return deferOrUnify(newSub, newSuper);
-        }
-        else if (superIter == superEnd)
-        {
-            LUAU_ASSERT(subIter != subEnd);
-            TypePackId newSub = makeTail(subIter, subEnd);
-            TypePackId newSuper = maybeReplaceTail(superIter.tail());
-            return deferOrUnify(newSub, newSuper);
-        }
-
-        LUAU_ASSERT(!"Unreachable");
-        return UnifyResult::Ok;
     }
 
-    size_t maxLength = std::max(std::distance(begin(subTp), end(subTp)), std::distance(begin(superTp), end(superTp)));
-
-    auto [subTypes, subTail] = extendTypePack(*arena, builtinTypes, subTp, maxLength);
-    auto [superTypes, superTail] = extendTypePack(*arena, builtinTypes, superTp, maxLength);
-
-    auto limit = std::min(subTypes.size(), superTypes.size());
-    for (size_t i = 0; i < limit; ++i)
-        unify_(subTypes[i], superTypes[i]);
-
-    // At this point it should be the case that either:
-    // - `subTypes` now has all of its types unified, and we are down to its tail
-    // - `superTypes` now has all of its types unified, and we are down to its tail
-
-    if (!subTail && !superTail)
+    if (subIter == subEnd && superIter == superEnd)
     {
-        // If both types are missing a tail, we've done all we can.
-        return UnifyResult::Ok;
-    }
+        auto subTail = subIter.tail();
+        auto superTail = superIter.tail();
 
-    // It should be the case that exclusively one of these packs can be reduced
-    // to their tail for the rest of the function.
-    if (limit < subTypes.size())
-    {
-        LUAU_ASSERT(limit == superTypes.size());
-        // If we have extra subtypes left over, construct a new type pack
-        std::vector<TypeId> newSubHead{subTypes.begin() + superTypes.size(), subTypes.end()};
-        subTp = arena->addTypePack(TypePack{std::move(newSubHead), subTail});
-        superTp = maybeReplaceTail(superTail);
-    }
-    else if (limit < superTypes.size())
-    {
-        LUAU_ASSERT(limit == subTypes.size() && limit < superTypes.size());
-        // If we have extra subtypes left over, construct a new type pack
-        std::vector<TypeId> newSuperHead{superTypes.begin() + subTypes.size(), superTypes.end()};
-        superTp = arena->addTypePack(TypePack{std::move(newSuperHead), superTail});
-        subTp = maybeReplaceTail(subTail);
-    }
-    else
-    {
-        subTp = maybeReplaceTail(subTail);
-        superTp = maybeReplaceTail(superTail);
-    }
-
-    if (isIrresolvable(subTp) || isIrresolvable(superTp))
-    {
-        if (uninhabitedTypeFunctions != nullptr && (uninhabitedTypeFunctions->contains(subTp) || uninhabitedTypeFunctions->contains(superTp)))
+        if (!subTail && !superTail)
             return UnifyResult::Ok;
 
-        incompleteSubtypes.emplace_back(PackSubtypeConstraint{subTp, superTp});
-        return UnifyResult::Ok;
+        return deferOrUnify(maybeReplaceTail(subTail), maybeReplaceTail(superTail));
+    }
+    else if (subIter == subEnd)
+    {
+        LUAU_ASSERT(superIter != superEnd);
+        TypePackId newSub = maybeReplaceTail(subIter.tail());
+        TypePackId newSuper = makeTail(superIter, superEnd);
+
+        return deferOrUnify(newSub, newSuper);
+    }
+    else if (superIter == superEnd)
+    {
+        LUAU_ASSERT(subIter != subEnd);
+        TypePackId newSub = makeTail(subIter, subEnd);
+        TypePackId newSuper = maybeReplaceTail(superIter.tail());
+        return deferOrUnify(newSub, newSuper);
     }
 
-    // ... after doing all of our replacements, we may also need to check for
-    // free types again.
-
-    if (is<FreeTypePack>(subTp))
-        return emplaceFreeTypePack(subTp, superTp);
-
-    if (is<FreeTypePack>(superTp))
-        return emplaceFreeTypePack(superTp, subTp);
-
+    LUAU_ASSERT(!"Unreachable");
     return UnifyResult::Ok;
 }
 

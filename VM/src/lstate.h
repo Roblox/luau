@@ -22,11 +22,14 @@ typedef struct stringtable
     TString** hash;
     uint32_t nuse; // number of elements
     int size;
+    uint32_t saltmult;
+    uint32_t saltadd;
+    uint8_t hashshift;
 } stringtable;
 // clang-format on
 
 /*
-** informations about a call
+** information about a call
 **
 ** the general Lua stack frame structure is as follows:
 ** - each function gets a stack frame, with function "registers" being stack slots on the frame
@@ -75,7 +78,11 @@ typedef struct CallInfo
 #define LUA_CALLINFO_RETURN (1 << 0) // should the interpreter return after returning from this callinfo? first frame must have this set
 #define LUA_CALLINFO_HANDLE (1 << 1) // should the error thrown during execution get handled by continuation from this callinfo? func must be C
 #define LUA_CALLINFO_NATIVE (1 << 2) // should this function be executed using execution callback for native code
-#define LUA_CALLINFO_OPYIELD (1 << 3) // call frame has yielded on a non-call opcode and requires luaV_finishop
+#define LUA_CALLINFO_OPYIELD (1 << 3) // call frame has yielded on a non-call opcode and requires luau_finishop
+#define LUA_CALLINFO_PCALL (1 << 4)   // call frame was setup by a synthetic protected call and requires luau_pospcallsuccess
+
+#define TAGGED_PAGESET_BASE (LUA_TSTRING)
+#define TAGGED_PAGESET_SIZE (LUA_T_COUNT - TAGGED_PAGESET_BASE)
 
 #define curr_func(L) (clvalue(L->ci->func))
 #define ci_func(ci) (clvalue((ci)->func))
@@ -170,6 +177,12 @@ struct lua_ExecutionCallbacks
         size_t* count
     ); // called to get the execution counter data and count {uint32_t, uint32_t, uint64_t}
     Proto* (*inlinefunction)(lua_State* L, Closure* caller, Closure* target, uint32_t pc); // called when inlining threshold is reached
+
+    // called when GC marks the function unless opted out with PEF_EXECLOCKED to examine if an action on a function will be needed later
+    void (*examinefunction)(lua_State* L, Proto* proto);
+    // called when GC cycle has been completed and the collector is paused
+    // functions previoulsy recorded by 'examinefunction' can be processed safely
+    void (*commitfunctions)(lua_State* L);
 };
 
 struct lua_UdataDirectAccessData
@@ -180,6 +193,13 @@ struct lua_UdataDirectAccessData
     lua_UserdataDirectAccess index;
     lua_UserdataDirectAccess newindex;
     lua_UserdataDirectNamecall namecall;
+};
+
+struct LuauPageset
+{
+    struct lua_Page* freepages[LUA_SIZECLASSES]; // cage GCO free pages, per size class
+    struct lua_Page* allpages;                   // all cage GCO pages (sweep target)
+    struct lua_Page* sweeppage;                  // sweep cursor
 };
 
 /*
@@ -195,6 +215,7 @@ typedef struct global_State
 
     uint8_t currentwhite;
     uint8_t gcstate; // state of garbage collector
+    uint8_t gcdisabled;
 
     GCObject* gray;      // list of gray objects
     GCObject* grayagain; // list of objects to be traversed atomically
@@ -219,6 +240,12 @@ typedef struct global_State
     TString* ttname[LUA_T_COUNT]; // names for basic types
     TString* tmname[TM_N]; // array with tag-method names
 
+    lua_CageAlloc cagealloc;
+    void* cageud;
+    struct lua_Page* freegcopages_cage[LUA_SIZECLASSES]; // cage GCO free pages, per size class
+    struct lua_Page* allgcopages_cage; // all cage GCO pages (sweep target)
+    struct lua_Page* sweepgcopage_cage; // sweep cursor
+
     TValue pseudotemp; // storage for temporary values used in pseudo2addr
 
     TValue registry; // registry table, used by lua_ref and LUA_REGISTRYINDEX
@@ -227,7 +254,7 @@ typedef struct global_State
     struct lua_jmpbuf* errorjmp; // jump buffer data for longjmp-style error handling
 
     uint64_t rngstate; // PCG random number generator state
-    uint64_t ptrenckey[4]; // pointer encoding key for display
+    uint64_t ptrenckey[4]; // pointer encoding key for display (remove when unreferenced)
 
     lua_Callbacks cb;
 
@@ -238,6 +265,9 @@ typedef struct global_State
     // Set of userdata __index/__newindex/__namecall metamethods for a direct access
     lua_UdataDirectAccessData udatadirect[UTAG_INTERNAL_LIMIT];
 
+    LuauPageset taggedpageset[TAGGED_PAGESET_SIZE]; // Page sets which only hold allocations for a specific GCO type
+    int sweeppageset; // Which array is being swept
+
     size_t memcatbytes[LUA_MEMORY_CATEGORIES]; // total amount of memory used by each memory category
 
     void (*udatagc[LUA_UTAG_LIMIT])(lua_State*, void*); // for each userdata tag, a gc callback to be called immediately before freeing memory
@@ -246,6 +276,7 @@ typedef struct global_State
 
     TValue weakregistry; // backing table for lua_weakref/lua_weakunref/lua_getweakref
     int weakregistryfree; // next free slot in weakregistry
+    int weakregistrytop; // top of the weakregistry (highest used index)
     lua_EmbedderGc embeddergc; // embedder GC callback for keeping weak references alive
 
     TString* lightuserdataname[LUA_LUTAG_LIMIT]; // names for tagged lightuserdata
@@ -253,8 +284,16 @@ typedef struct global_State
     // per-tag direct field dispatch tables; NULL until first field is registered for that tag
     struct LuaTable* udatadirectfields[UTAG_INTERNAL_LIMIT];
 
+    // cached closures for fast protected calls
+    struct Closure* builtinPcall;
+    struct Closure* builtinXpcall;
+
+    uint64_t ptrenckeynew[8]; // pointer encoding key for display
+    bool ptrencactive;
+
     GCStats gcstats;
     uint32_t lastprotoid;
+    uint32_t lastclassid;
 
 #ifdef LUAI_GCMETRICS
     GCMetrics gcmetrics;
@@ -299,6 +338,8 @@ struct lua_State
     GCObject* gclist;
 
     TString* namecall; // when invoked from Luau using NAMECALL, what method do we need to invoke?
+
+    LuaTable* finalizers; // optional table of all the callbacks to run when this thread completes (see coroutine.finally)
 
     void* userdata;
 };

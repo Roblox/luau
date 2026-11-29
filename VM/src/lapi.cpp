@@ -19,9 +19,10 @@
 
 #include <string.h>
 
-LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuauGcTraceUdata)
-LUAU_FASTFLAGVARIABLE(LuauManagedDebugNames)
+LUAU_FASTFLAGVARIABLE(LuauCoroutineFinally)
+LUAU_FASTFLAG(LuauLoadExplicitGcDisable)
+LUAU_FASTFLAG(LuauSaltedInterningTable)
 
 /*
  * This file contains most implementations of core Lua APIs from lua.h.
@@ -476,23 +477,6 @@ int lua_toboolean(lua_State* L, int idx)
     return !l_isfalse(o);
 }
 
-int64_t lua_tointeger64(lua_State* L, int idx, int* isinteger)
-{
-    const TValue* o = index2addr(L, idx);
-    if (ttisinteger(o))
-    {
-        if (isinteger)
-            *isinteger = 1;
-        return lvalue(o);
-    }
-    else
-    {
-        if (isinteger)
-            *isinteger = 0;
-        return 0;
-    }
-}
-
 const char* lua_tolstring(lua_State* L, int idx, size_t* len)
 {
     StkId o = index2addr(L, idx);
@@ -700,13 +684,6 @@ void lua_pushinteger(lua_State* L, int n)
     api_incr_top(L);
 }
 
-void lua_pushinteger64(lua_State* L, int64_t n)
-{
-    ensure_stack(L, 1);
-    setlvalue(L->top, n);
-    api_incr_top(L);
-}
-
 void lua_pushunsigned(lua_State* L, unsigned u)
 {
     ensure_stack(L, 1);
@@ -788,11 +765,7 @@ void lua_pushcclosurek(lua_State* L, lua_CFunction fn, const char* debugname, in
     Closure* cl = luaF_newCclosure(L, nup, getcurrenv(L));
     cl->c.f = fn;
     cl->c.cont = cont;
-
-    if (FFlag::LuauManagedDebugNames)
-        cl->c.debugname = debugname ? luaS_new(L, debugname) : nullptr;
-    else
-        cl->c.debugname_DEPRECATED = debugname;
+    cl->c.debugname = debugname ? luaS_new(L, debugname) : nullptr;
 
     L->top -= nup;
     while (nup--)
@@ -913,7 +886,8 @@ void lua_setreadonly(lua_State* L, int objindex, int enabled)
     api_check(L, ttistable(o));
     LuaTable* t = hvalue(o);
     api_check(L, t != hvalue(registry(L)));
-    t->readonly = bool(enabled);
+
+    luaH_setreadonly(L, t, enabled != 0);
 }
 
 int lua_getreadonly(lua_State* L, int objindex)
@@ -921,8 +895,8 @@ int lua_getreadonly(lua_State* L, int objindex)
     const TValue* o = index2addr(L, objindex);
     api_check(L, ttistable(o));
     LuaTable* t = hvalue(o);
-    int res = t->readonly;
-    return res;
+
+    return luaH_getreadonly(t);
 }
 
 void lua_setsafeenv(lua_State* L, int objindex, int enabled)
@@ -1307,6 +1281,112 @@ int lua_costatus(lua_State* L, lua_State* co)
     return LUA_COSUS; // initial state
 }
 
+int lua_hasfinalizers(lua_State* L)
+{
+    LUAU_ASSERT(FFlag::LuauCoroutineFinally);
+
+    return L->finalizers ? 1 : 0;
+}
+
+static int runfinalizery(lua_State* L)
+{
+    lua_State* co = lua_tothread(L, lua_upvalueindex(1));
+    FinallyResult result = (FinallyResult)lua_tointeger(L, lua_upvalueindex(2));
+
+    if (!co)
+        luaG_runerror(L, "finalizer function has already been called");
+
+    if (co == L)
+        luaG_runerror(L, "cannot finalize running thread");
+
+    if (!co->finalizers)
+        luaG_runerror(L, "coroutine has no pending finalizers");
+
+    // luaD_runfinalizers expects a thread, followed by the finalizer state
+    lua_settop(L, 0);
+    lua_pushvalue(L, lua_upvalueindex(1));
+
+    // clear the thread upvalue so that future calls will error immediately
+    setnilvalue(index2addr(L, lua_upvalueindex(1)));
+
+    if (result == FinallyResult::Cancelled)
+    {
+        luaD_preparefinalizestate(L, co, result);
+        lua_resetthread(co);
+    }
+    else
+    {
+        luaD_preparefinalize(L, co, result);
+    }
+
+    return luaD_runfinalizers(L, /* returnstatus */ false);
+}
+
+static int runfinalizercont(lua_State* L, int status)
+{
+    if (status != LUA_OK)
+        luaD_throw(L, status);
+
+    return luaD_runfinalizers(L, /* returnstatus */ false);
+}
+
+void lua_pushfinalizerfunction(lua_State* L, lua_State* co, int toclose)
+{
+    LUAU_ASSERT(FFlag::LuauCoroutineFinally);
+
+    api_check(L, L->status == LUA_OK);
+    api_check(L, co != nullptr && co != L);
+    api_check(L, L->global == co->global);
+    api_check(L, co->finalizers != nullptr);
+
+    if (toclose)
+        api_check(L, co->status == LUA_OK || co->status == LUA_YIELD);
+    else
+        api_check(L, co->status != LUA_YIELD && co->status != LUA_BREAK);
+
+    // push thread
+    luaC_threadbarrier(L);
+    ensure_stack(L, 1);
+    setthvalue(L, L->top, co);
+    api_incr_top(L);
+
+    lua_pushinteger(L, toclose ? FinallyResult::Cancelled : (co->status == LUA_OK ? FinallyResult::Finished : FinallyResult::Error));
+
+    lua_pushcclosurek(L, runfinalizery, "finalize", 2, runfinalizercont);
+}
+
+void lua_addfinalizer(lua_State* L, lua_State* co, int idx)
+{
+    LUAU_ASSERT(FFlag::LuauCoroutineFinally);
+
+    api_check(L, co != nullptr);
+    api_check(L, !lua_isnoneornil(L, idx));
+
+    if (co == lua_mainthread(L))
+        luaG_runerror(L, "cannot register a finalizer on the main thread");
+
+    int status = lua_costatus(L, co);
+    if (status == LUA_COFIN || status == LUA_COERR)
+        luaG_runerror(L, "cannot register a finalizer on dead coroutine");
+
+    if (LUAU_UNLIKELY(!!L->global->cb.userfinalizer))
+        L->global->cb.userfinalizer(L, co);
+
+    StkId cb = index2addr(L, idx);
+
+    // create a callback table if it's not ready
+    if (co->finalizers == nullptr)
+    {
+        co->finalizers = luaH_new(L, 1, 0);
+        luaC_objbarrier(L, co, co->finalizers);
+    }
+
+    // add a new item
+    TValue* slot = luaH_setnum(L, co->finalizers, luaH_getn(co->finalizers) + 1);
+    setobj2t(L, slot, cb);
+    luaC_barriert(L, co->finalizers, cb);
+}
+
 void* lua_getthreaddata(lua_State* L)
 {
     return L->userdata;
@@ -1340,6 +1420,9 @@ int lua_gc(lua_State* L, int what, int data)
     }
     case LUA_GCCOLLECT:
     {
+        if (FFlag::LuauLoadExplicitGcDisable && g->gcdisabled != 0)
+            break;
+
         luaC_fullgc(L);
         break;
     }
@@ -1361,6 +1444,9 @@ int lua_gc(lua_State* L, int what, int data)
     }
     case LUA_GCSTEP:
     {
+        if (FFlag::LuauLoadExplicitGcDisable && g->gcdisabled != 0)
+            break;
+
         size_t amount = (cast_to(size_t, data) << 10);
         ptrdiff_t oldcredit = g->gcstate == GCSpause ? 0 : g->GCthreshold - g->totalbytes;
 
@@ -1590,7 +1676,7 @@ void* lua_newuserdatataggedwithmetatable(lua_State* L, size_t sz, int tag)
     return u->data;
 }
 
-void* lua_newuserdatadtor(lua_State* L, size_t sz, void (*dtor)(void*))
+void* lua_newuserdatadtor(lua_State* L, size_t sz, lua_Destructor dtor)
 {
     api_check(L, dtor != nullptr);
     luaC_checkGC(L);
@@ -1682,34 +1768,113 @@ int lua_incustomexecution(lua_State* L, int level)
     return luaG_isnative(L, level);
 }
 
+#define siprotate(v, s) v = (((v) << (s)) | ((v) >> (64 - (s))))
+
+#define siphashround(v0, v1, v2, v3) \
+    (v0) += (v1); \
+    siprotate(v1, 13); \
+    (v1) ^= (v0); \
+    siprotate(v0, 32); \
+    (v2) += (v3); \
+    siprotate(v3, 16); \
+    (v3) ^= (v2); \
+    (v2) += (v1); \
+    siprotate(v1, 17); \
+    (v1) ^= (v2); \
+    siprotate(v2, 32); \
+    (v0) += (v3); \
+    siprotate(v3, 21); \
+    (v3) ^= (v0);
+
+static uint64_t siphash24(uint64_t k0, uint64_t k1, uint32_t input)
+{
+    uint64_t v0 = k0 ^ 0x736f6d6570736575ull;
+    uint64_t v1 = k1 ^ 0x646f72616e646f6dull;
+    uint64_t v2 = k0 ^ 0x6c7967656e657261ull;
+    uint64_t v3 = k1 ^ 0x7465646279746573ull;
+
+    uint64_t m0 = (4ull << 56ull) | input; // Top byte is the sizeof(input)
+
+    v3 ^= m0;
+    siphashround(v0, v1, v2, v3);
+    siphashround(v0, v1, v2, v3);
+    v0 ^= m0;
+
+    v2 ^= 0xff;
+    siphashround(v0, v1, v2, v3);
+    siphashround(v0, v1, v2, v3);
+    siphashround(v0, v1, v2, v3);
+    siphashround(v0, v1, v2, v3);
+
+    return v0 ^ v1 ^ v2 ^ v3;
+}
+
 void lua_setpointerencodekey(lua_State* L, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
 {
     global_State* g = L->global;
 
-    g->ptrenckey[0] = a & ~1ull;
-    g->ptrenckey[1] = b | 1ull;
-    g->ptrenckey[2] = c;
-    g->ptrenckey[3] = d;
+    // Two keys have historically made the encoding an identity
+    bool identity = (a == 1 && b == 0 && c == 0 && d == 0) || (a == 0 && b == 1 && c == 0 && d == 0);
+
+    g->ptrencactive = !identity;
+
+    // Derive a 512-bit key from the provided seed
+    for (int i = 0; i < 4; i++)
+    {
+        g->ptrenckeynew[2 * i + 0] = siphash24(a, b, i);
+        g->ptrenckeynew[2 * i + 1] = siphash24(c, d, i);
+    }
+
+    // Derive an additional key for the string interning table
+    if (FFlag::LuauSaltedInterningTable && g->ptrencactive)
+    {
+        uint64_t salt = siphash24(a, b, 4);
+        luaS_sethashsalt(L, uint32_t(salt), uint32_t(salt >> 32));
+    }
 }
 
 uintptr_t lua_encodepointer(lua_State* L, uintptr_t p)
 {
     global_State* g = L->global;
-    return uintptr_t((g->ptrenckey[0] * p + g->ptrenckey[2]) ^ (g->ptrenckey[1] * p + g->ptrenckey[3]));
+
+    if (!g->ptrencactive)
+        return p;
+
+    // Feistel cipher transforms the scrambling SipHash into a permutation
+    // 64-bit platforms split into two 32-bit pieces, 32-bit platforms into two 16-bit pieces
+    int halfbits = int(sizeof(p) * 4);
+    uintptr_t mask = (uintptr_t(1) << halfbits) - 1;
+
+    // Split the block into two pieces
+    uintptr_t l0 = p & mask;
+    uintptr_t r0 = p >> halfbits;
+
+    // Perform the minimal required four rounds
+    for (int i = 0; i < 4; i++)
+    {
+        uintptr_t f = siphash24(g->ptrenckeynew[i * 2 + 0], g->ptrenckeynew[i * 2 + 1], uint32_t(r0)) & mask;
+
+        uintptr_t rnext = l0 ^ f;
+        l0 = r0;
+        r0 = rnext;
+    }
+
+    return (r0 << halfbits) | l0;
 }
 
-static int registryref(lua_State* L, int idx, TValue* registry, int& registryfree)
+int lua_ref(lua_State* L, int idx)
 {
-    LUAU_ASSERT(FFlag::LuauGcTraceUdata);
+    api_check(L, idx != LUA_REGISTRYINDEX); // idx is a stack index for value
     int ref = LUA_REFNIL;
+    global_State* g = L->global;
     StkId p = index2addr(L, idx);
     if (!ttisnil(p))
     {
-        LuaTable* reg = hvalue(registry);
+        LuaTable* reg = hvalue(registry(L));
 
-        if (registryfree != 0)
+        if (g->registryfree != 0)
         { // reuse existing slot
-            ref = registryfree;
+            ref = g->registryfree;
         }
         else
         { // no free elements
@@ -1718,21 +1883,21 @@ static int registryref(lua_State* L, int idx, TValue* registry, int& registryfre
         }
 
         TValue* slot = luaH_setnum(L, reg, ref);
-        if (registryfree != 0)
-            registryfree = int(nvalue(slot));
+        if (g->registryfree != 0)
+            g->registryfree = int(nvalue(slot));
         setobj2t(L, slot, p);
         luaC_barriert(L, reg, p);
     }
     return ref;
 }
 
-static void registryunref(lua_State* L, int ref, TValue* registry, int& registryfree)
+int lua_unref(lua_State* L, int ref)
 {
-    LUAU_ASSERT(FFlag::LuauGcTraceUdata);
     if (ref <= LUA_REFNIL)
-        return;
+        return LUA_NOREF;
 
-    LuaTable* reg = hvalue(registry);
+    global_State* g = L->global;
+    LuaTable* reg = hvalue(registry(L));
 
     const TValue* slot = luaH_getnum(reg, ref);
     api_check(L, slot != luaO_nilobject);
@@ -1741,81 +1906,10 @@ static void registryunref(lua_State* L, int ref, TValue* registry, int& registry
     TValue* mutableSlot = (TValue*)slot;
 
     // NB: no barrier needed because value isn't collectable
-    setnvalue(mutableSlot, registryfree);
+    setnvalue(mutableSlot, g->registryfree);
 
-    registryfree = ref;
-}
-
-int lua_ref(lua_State* L, int idx)
-{
-    api_check(L, idx != LUA_REGISTRYINDEX); // idx is a stack index for value
-    if (FFlag::LuauGcTraceUdata)
-    {
-        global_State* g = L->global;
-        int registryfree = g->registryfree;
-        int ref = registryref(L, idx, registry(L), registryfree);
-        g->registryfree = registryfree;
-        return ref;
-    }
-    else
-    {
-        int ref = LUA_REFNIL;
-        global_State* g = L->global;
-        StkId p = index2addr(L, idx);
-        if (!ttisnil(p))
-        {
-            LuaTable* reg = hvalue(registry(L));
-
-            if (g->registryfree != 0)
-            { // reuse existing slot
-                ref = g->registryfree;
-            }
-            else
-            { // no free elements
-                ref = luaH_getn(reg);
-                ref++; // create new reference
-            }
-
-            TValue* slot = luaH_setnum(L, reg, ref);
-            if (g->registryfree != 0)
-                g->registryfree = int(nvalue(slot));
-            setobj2t(L, slot, p);
-            luaC_barriert(L, reg, p);
-        }
-        return ref;
-    }
-}
-
-int lua_unref(lua_State* L, int ref)
-{
-    if (FFlag::LuauGcTraceUdata)
-    {
-        global_State* g = L->global;
-        int registryfree = g->registryfree;
-        registryunref(L, ref, registry(L), registryfree);
-        g->registryfree = registryfree;
-        return LUA_NOREF;
-    }
-    else
-    {
-        if (ref <= LUA_REFNIL)
-            return LUA_NOREF;
-
-        global_State* g = L->global;
-        LuaTable* reg = hvalue(registry(L));
-
-        const TValue* slot = luaH_getnum(reg, ref);
-        api_check(L, slot != luaO_nilobject);
-
-        // similar to how 'luaH_setnum' makes non-nil slot value mutable
-        TValue* mutableSlot = (TValue*)slot;
-
-        // NB: no barrier needed because value isn't collectable
-        setnvalue(mutableSlot, g->registryfree);
-
-        g->registryfree = ref;
-        return LUA_NOREF;
-    }
+    g->registryfree = ref;
+    return LUA_NOREF;
 }
 
 void lua_setuserdatatag(lua_State* L, int idx, int tag)
@@ -1854,15 +1948,52 @@ void lua_setembeddergc(lua_State* L, lua_EmbedderGc fn)
 int lua_weakref(lua_State* L, int idx)
 {
     LUAU_ASSERT(FFlag::LuauGcTraceUdata);
+    api_check(L, idx != LUA_REGISTRYINDEX); // idx is a stack index for value
+    int ref = LUA_REFNIL;
     global_State* g = L->global;
-    return registryref(L, idx, &g->weakregistry, g->weakregistryfree);
+    StkId p = index2addr(L, idx);
+    if (!ttisnil(p))
+    {
+        LuaTable* weakregistry = hvalue(&g->weakregistry);
+        int& weakregistryfree = g->weakregistryfree;
+        TValue* slot = nullptr;
+
+        if (weakregistryfree != 0)
+        { // reuse existing slot
+            ref = weakregistryfree;
+            slot = luaH_setnum(L, weakregistry, ref);
+            weakregistryfree = int(nvalue(slot));
+        }
+        else
+        { // no free elements
+            // must use weakregistrytop here: garbage collection may have made
+            // "holes" that are unsafe to reuse until lua_weakunref is called
+            ref = ++g->weakregistrytop;
+            slot = luaH_setnum(L, weakregistry, ref);
+        }
+
+        setobj2t(L, slot, p);
+        luaC_barriert(L, weakregistry, p);
+    }
+    return ref;
 }
 
 int lua_weakunref(lua_State* L, int ref)
 {
     LUAU_ASSERT(FFlag::LuauGcTraceUdata);
+    if (ref <= LUA_REFNIL)
+        return LUA_NOREF;
+
     global_State* g = L->global;
-    registryunref(L, ref, &g->weakregistry, g->weakregistryfree);
+    api_check(L, ref <= g->weakregistrytop);
+    LuaTable* weakregistry = hvalue(&g->weakregistry);
+
+    TValue* slot = luaH_setnum(L, weakregistry, ref);
+
+    // NB: no barrier needed because value isn't collectable
+    setnvalue(slot, g->weakregistryfree);
+
+    g->weakregistryfree = ref;
     return LUA_NOREF;
 }
 
@@ -2059,9 +2190,6 @@ lua_Alloc lua_getallocf(lua_State* L, void** ud)
 
 void lua_registeruserdatadirectfieldget(lua_State* L, int tag, const char* field, lua_UserdataDirectFieldGet fn)
 {
-    if (!FFlag::LuauDirectFieldGet)
-        return;
-
     api_check(L, unsigned(tag) < LUA_UTAG_LIMIT);
     api_check(L, field != nullptr);
     api_check(L, fn != nullptr);
@@ -2080,7 +2208,6 @@ void lua_registeruserdatadirectfieldget(lua_State* L, int tag, const char* field
 
 void lua_userdatadirectfield_setnumber(void* result, double n)
 {
-    LUAU_ASSERT(FFlag::LuauDirectFieldGet);
     TValue* slot = LUA_VECTOR_DOUBLE ? static_cast<DirectFieldResult*>(result)->slot : static_cast<TValue*>(result);
     setnvalue(slot, n);
 }
@@ -2088,8 +2215,6 @@ void lua_userdatadirectfield_setnumber(void* result, double n)
 #if LUA_VECTOR_SIZE == 4
 void lua_userdatadirectfield_setvector(void* result, LUA_VECTOR_TYPE x, LUA_VECTOR_TYPE y, LUA_VECTOR_TYPE z, LUA_VECTOR_TYPE w)
 {
-    LUAU_ASSERT(FFlag::LuauDirectFieldGet);
-
     if (LUA_VECTOR_DOUBLE == 1)
     {
         DirectFieldResult* dfr = static_cast<DirectFieldResult*>(result);
@@ -2103,8 +2228,6 @@ void lua_userdatadirectfield_setvector(void* result, LUA_VECTOR_TYPE x, LUA_VECT
 #else
 void lua_userdatadirectfield_setvector(void* result, LUA_VECTOR_TYPE x, LUA_VECTOR_TYPE y, LUA_VECTOR_TYPE z)
 {
-    LUAU_ASSERT(FFlag::LuauDirectFieldGet);
-
     if (LUA_VECTOR_DOUBLE == 1)
     {
         DirectFieldResult* dfr = static_cast<DirectFieldResult*>(result);
@@ -2119,21 +2242,12 @@ void lua_userdatadirectfield_setvector(void* result, LUA_VECTOR_TYPE x, LUA_VECT
 
 void lua_userdatadirectfield_setboolean(void* result, int b)
 {
-    LUAU_ASSERT(FFlag::LuauDirectFieldGet);
     TValue* slot = LUA_VECTOR_DOUBLE ? static_cast<DirectFieldResult*>(result)->slot : static_cast<TValue*>(result);
     setbvalue(slot, b);
 }
 
-void lua_userdatadirectfield_setinteger64(void* result, int64_t n)
-{
-    LUAU_ASSERT(FFlag::LuauDirectFieldGet);
-    TValue* slot = LUA_VECTOR_DOUBLE ? static_cast<DirectFieldResult*>(result)->slot : static_cast<TValue*>(result);
-    setlvalue(slot, n);
-}
-
 void lua_userdatadirectfield_setnil(void* result)
 {
-    LUAU_ASSERT(FFlag::LuauDirectFieldGet);
     TValue* slot = LUA_VECTOR_DOUBLE ? static_cast<DirectFieldResult*>(result)->slot : static_cast<TValue*>(result);
     setnilvalue(slot);
 }

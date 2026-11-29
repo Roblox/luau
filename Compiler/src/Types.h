@@ -4,7 +4,7 @@
 #include "Luau/Ast.h"
 #include "Luau/Bytecode.h"
 #include "Luau/Compiler.h"
-#include "Luau/DenseHash2.h"
+#include "Luau/DenseHash.h"
 #include "ValueTracking.h"
 
 #include <string>
@@ -23,7 +23,6 @@ struct BuiltinAstTypes
     // AstName use here will not match the AstNameTable, but the way we use them here always forces a full string compare
     AstTypeReference booleanType{{}, std::nullopt, AstName{"boolean"}, std::nullopt, {}};
     AstTypeReference numberType{{}, std::nullopt, AstName{"number"}, std::nullopt, {}};
-    AstTypeReference integerType{{}, std::nullopt, AstName{"integer"}, std::nullopt, {}};
     AstTypeReference stringType{{}, std::nullopt, AstName{"string"}, std::nullopt, {}};
     AstTypeReference vectorType{{}, std::nullopt, AstName{"vector"}, std::nullopt, {}};
 
@@ -31,15 +30,15 @@ struct BuiltinAstTypes
 };
 
 void buildTypeMap(
-    DenseHashMap2<AstExprFunction*, std::string>& functionTypes,
-    DenseHashMap2<AstLocal*, LuauBytecodeType>& localTypes,
-    DenseHashMap2<AstExpr*, LuauBytecodeType>& exprTypes,
+    DenseHashMap<AstExprFunction*, std::string>& functionTypes,
+    DenseHashMap<AstLocal*, LuauBytecodeType>& localTypes,
+    DenseHashMap<AstExpr*, LuauBytecodeType>& exprTypes,
     AstNode* root,
     const char* hostVectorType,
-    const DenseHashMap2<AstName, uint8_t>& userdataTypes,
+    const DenseHashMap<AstName, uint8_t>& userdataTypes,
     const BuiltinAstTypes& builtinTypes,
-    const DenseHashMap2<AstExprCall*, int>& builtinCalls,
-    const DenseHashMap2<AstName, Compile::Global>& globals,
+    const DenseHashMap<AstExprCall*, int>& builtinCalls,
+    const DenseHashMap<AstName, Compile::Global>& globals,
     LibraryMemberTypeCallback libraryMemberTypeCb,
     BytecodeBuilder& bytecode
 );

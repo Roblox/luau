@@ -1,7 +1,9 @@
 // This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "ValueTracking.h"
 
+#include "Luau/Ast.h"
 #include "Luau/Lexer.h"
+#include "Luau/SmallVector.h"
 
 LUAU_FASTFLAG(LuauOptimizeExportTable)
 
@@ -13,35 +15,27 @@ namespace Compile
 struct ValueVisitor : AstVisitor
 {
 
-    DenseHashMap2<AstName, Global>& globals;
-    DenseHashMap2<AstLocal*, Variable>& variables;
-    DenseHashMap2<AstName, AstLocal*>& classLocals;
-    DenseHashSet2<AstLocal*>* exportedFunctions = nullptr;
+    DenseHashMap<AstName, Global>& globals;
+    DenseHashMap<AstLocal*, Variable>& variables;
+    DenseHashSet<AstLocal*>* exportedFunctions = nullptr;
     std::vector<AstLocal*>* exportedVariables = nullptr;
-
+    SmallVector<AstStatBlock*, 4> blockOwnerStack;
 
     // with LuauOptimizeExportTable, remove this constructor
-    ValueVisitor(
-        DenseHashMap2<AstName, Global>& globals,
-        DenseHashMap2<AstLocal*, Variable>& variables,
-        DenseHashMap2<AstName, AstLocal*>& classLocals
-    )
+    ValueVisitor(DenseHashMap<AstName, Global>& globals, DenseHashMap<AstLocal*, Variable>& variables)
         : globals(globals)
         , variables(variables)
-        , classLocals(classLocals)
     {
     }
 
     ValueVisitor(
-        DenseHashMap2<AstName, Global>& globals,
-        DenseHashMap2<AstLocal*, Variable>& variables,
-        DenseHashMap2<AstName, AstLocal*>& classLocals,
-        DenseHashSet2<AstLocal*>* exportedFunctions,
+        DenseHashMap<AstName, Global>& globals,
+        DenseHashMap<AstLocal*, Variable>& variables,
+        DenseHashSet<AstLocal*>* exportedFunctions,
         std::vector<AstLocal*>* exportedVariables
     )
         : globals(globals)
         , variables(variables)
-        , classLocals(classLocals)
         , exportedFunctions(exportedFunctions)
         , exportedVariables(exportedVariables)
     {
@@ -51,7 +45,14 @@ struct ValueVisitor : AstVisitor
     {
         if (AstExprLocal* lv = var->as<AstExprLocal>())
         {
-            variables[lv->local].written = true;
+            Variable& variable = variables[lv->local];
+
+            variable.written = true;
+            LUAU_ASSERT(!variable.lastUsed || lv->location.end >= variable.lastUsed->location.end);
+            variable.lastUsed = lv;
+
+            if (lv->upvalue || lv->local->isExported)
+                variable.nonLexicalUse = true;
         }
         else if (AstExprGlobal* gv = var->as<AstExprGlobal>())
         {
@@ -62,6 +63,19 @@ struct ValueVisitor : AstVisitor
             // we need to be able to track assignments in all expressions, including crazy ones like t[function() t = nil end] = 5
             var->visit(this);
         }
+    }
+
+    bool visit(AstExprLocal* node) override
+    {
+        Variable& variable = variables[node->local];
+
+        LUAU_ASSERT(!variable.lastUsed || node->location.end >= variable.lastUsed->location.end);
+        variable.lastUsed = node;
+
+        if (node->upvalue || node->local->isExported)
+            variable.nonLexicalUse = true;
+
+        return false;
     }
 
     bool visit(AstStatLocal* node) override
@@ -83,6 +97,30 @@ struct ValueVisitor : AstVisitor
                 }
             }
         }
+
+        for (size_t i = 0; i < node->vars.size; ++i)
+        {
+            AstLocal* local = node->vars.data[i];
+
+            LUAU_ASSERT(!blockOwnerStack.empty());
+            variables[local].owner = blockOwnerStack.back();
+        }
+
+        return true;
+    }
+
+    bool visit(AstStatIf* node) override
+    {
+        if (node->conditionLocal)
+            variables[node->conditionLocal].init = node->condition;
+
+        return true;
+    }
+
+    bool visit(AstExprIfElse* node) override
+    {
+        if (node->conditionLocal)
+            variables[node->conditionLocal].init = node->condition;
 
         return true;
     }
@@ -106,9 +144,37 @@ struct ValueVisitor : AstVisitor
         return false;
     }
 
+    bool visit(AstStatClass* node) override
+    {
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClasses);
+
+        if (node->declModifier == AstStatClass::DeclModifier::None)
+            assign(node->exprName);
+        // we can do more here if we decide to constant fold classes/objects
+
+        if (node->super)
+            node->super->visit(this);
+
+        for (const AstClassMember& member : node->members)
+        {
+            if (const AstClassMethod* method = member.get_if<AstClassMethod>())
+                method->function->visit(this);
+        }
+
+        return false;
+    }
+
     bool visit(AstStatLocalFunction* node) override
     {
-        variables[node->name].init = node->func;
+        Variable& variable = variables[node->name];
+
+        variable.init = node->func;
+
+        LUAU_ASSERT(!blockOwnerStack.empty());
+        variable.owner = blockOwnerStack.back();
+
+        if (node->name->isExported)
+            variable.nonLexicalUse = true;
 
         if (FFlag::LuauOptimizeExportTable && exportedFunctions && node->name->isExported)
         {
@@ -135,19 +201,17 @@ struct ValueVisitor : AstVisitor
         return true;
     }
 
-    bool visit(AstStatClass* decl) override
+    bool visit(AstStatBlock* block) override
     {
-        if (!FFlag::DebugLuauUserDefinedClasses)
-            return false;
-
-        classLocals[decl->name->name] = decl->name;
-        variables[decl->name].written = true;
-
-        return true;
+        blockOwnerStack.push_back(block);
+        for (AstStat* stat : block->body)
+            stat->visit(this);
+        blockOwnerStack.pop_back();
+        return false;
     }
 };
 
-void assignMutable(DenseHashMap2<AstName, Global>& globals, const AstNameTable& names, const char* const* mutableGlobals)
+void assignMutable(DenseHashMap<AstName, Global>& globals, const AstNameTable& names, const char* const* mutableGlobals)
 {
     if (AstName name = names.get("_G"); name.value)
         globals[name] = Global::Mutable;
@@ -159,25 +223,19 @@ void assignMutable(DenseHashMap2<AstName, Global>& globals, const AstNameTable& 
 }
 
 void trackValues(
-    DenseHashMap2<AstName, Global>& globals,
-    DenseHashMap2<AstLocal*, Variable>& variables,
-    DenseHashMap2<AstName, AstLocal*>& classLocals,
-    DenseHashSet2<AstLocal*>& exportedFunctions,
+    DenseHashMap<AstName, Global>& globals,
+    DenseHashMap<AstLocal*, Variable>& variables,
+    DenseHashSet<AstLocal*>& exportedFunctions,
     std::vector<AstLocal*>& exportedVariables,
     AstNode* root
 )
 {
-    ValueVisitor visitor{globals, variables, classLocals, &exportedFunctions, &exportedVariables};
+    ValueVisitor visitor{globals, variables, &exportedFunctions, &exportedVariables};
     root->visit(&visitor);
 }
-void trackValues_DEPRECATED(
-    DenseHashMap2<AstName, Global>& globals,
-    DenseHashMap2<AstLocal*, Variable>& variables,
-    DenseHashMap2<AstName, AstLocal*>& classLocals,
-    AstNode* root
-)
+void trackValues_DEPRECATED(DenseHashMap<AstName, Global>& globals, DenseHashMap<AstLocal*, Variable>& variables, AstNode* root)
 {
-    ValueVisitor visitor{globals, variables, classLocals};
+    ValueVisitor visitor{globals, variables};
     root->visit(&visitor);
 }
 

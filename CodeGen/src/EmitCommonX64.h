@@ -121,11 +121,6 @@ inline OperandX64 luauRegValueInt(int ri)
     return dword[rBase + ri * sizeof(TValue) + offsetof(TValue, value)];
 }
 
-inline OperandX64 luauRegValueInt64(int ri)
-{
-    return qword[rBase + ri * sizeof(TValue) + offsetof(TValue, value.l)];
-}
-
 inline OperandX64 luauRegValueVector(int ri, int index)
 {
     return dword[rBase + ri * sizeof(TValue) + offsetof(TValue, value) + (sizeof(float) * index)];
@@ -229,6 +224,7 @@ void emitFallback(IrRegAllocX64& regs, AssemblyBuilderX64& build, int offset, in
 void emitUpdatePcForExit(AssemblyBuilderX64& build);
 
 void emitReturn(AssemblyBuilderX64& build, ModuleHelpers& helpers);
+void emitDispatchLuauCall(AssemblyBuilderX64& build, ModuleHelpers& helpers);
 
 } // namespace X64
 } // namespace CodeGen

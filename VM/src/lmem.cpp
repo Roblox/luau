@@ -8,6 +8,10 @@
 
 #include <string.h>
 
+LUAU_FASTFLAG(LuauBufferCage)
+LUAU_FASTFLAGVARIABLE(LuauBufferSweep)
+LUAU_FASTFLAGVARIABLE(LuauCageSplitData)
+
 /*
  * Luau heap uses a size-segregated page structure, with individual pages and large allocations
  * allocated using system heap (via frealloc callback).
@@ -223,11 +227,17 @@ struct lua_Page
     int freeNext;   // next free block offset in this page, in bytes; when negative, freeList is used instead
     int busyBlocks; // number of blocks allocated out of this page
 
+    int flags;
+
     // provide additional padding based on current object size to provide 16 byte alignment of data
     // later static_assert checks that this requirement is held
-    char padding[sizeof(void*) == 8 ? 8 : 12];
+    char padding[sizeof(void*) == 8 ? 4 : 8];
 
-    char data[1];
+    union
+    {
+        char data[1];
+        char* dataptr;
+    };
 };
 
 static_assert(offsetof(lua_Page, data) % 16 == 0, "data must be 16 byte aligned to provide properly aligned allocation of userdata objects");
@@ -237,17 +247,100 @@ l_noret luaM_toobig(lua_State* L)
     luaG_runerror(L, "memory allocation error: block too big");
 }
 
+// Remove with FFlagLuauCageSplitData
+template<AllocationPath path, int type>
+static LUAU_FORCEINLINE void* pagealloc_DEPRECATED(global_State* g, void* block, size_t oldsize, size_t newsize)
+{
+    if (path == AllocationPath::CagedRealloc)
+        return (*g->cagealloc)(g->cageud, block, oldsize, newsize, type);
+    else
+        return (*g->frealloc)(g->ud, block, oldsize, newsize);
+}
+
+template<AllocationPath path, int type>
+static LUAU_FORCEINLINE lua_Page** freegcopages(global_State* g)
+{
+    if (FFlag::LuauBufferSweep && type == LUA_TBUFFER)
+    {
+        LUAU_ASSERT(unsigned(type - TAGGED_PAGESET_BASE) < TAGGED_PAGESET_SIZE);
+        return g->taggedpageset[type - TAGGED_PAGESET_BASE].freepages;
+    }
+
+    if (path == AllocationPath::CagedRealloc)
+        return g->freegcopages_cage;
+    else
+        return g->freegcopages;
+}
+
+template<AllocationPath path, int type>
+static LUAU_FORCEINLINE lua_Page** allgcopages(global_State* g)
+{
+    if (FFlag::LuauBufferSweep && type == LUA_TBUFFER)
+    {
+        LUAU_ASSERT(unsigned(type - TAGGED_PAGESET_BASE) < TAGGED_PAGESET_SIZE);
+        return &g->taggedpageset[type - TAGGED_PAGESET_BASE].allpages;
+    }
+
+    if (path == AllocationPath::CagedRealloc)
+        return &g->allgcopages_cage;
+    else
+        return &g->allgcopages;
+}
+
+template<bool nothrow>
+static void* newblock(lua_State* L, int sizeClass);
+static void freeblock(lua_State* L, int sizeClass, void* block);
+
+template<AllocationPath path, int type, bool nothrow>
 static lua_Page* newpage(lua_State* L, lua_Page** pageset, int pageSize, int blockSize, int blockCount)
 {
     global_State* g = L->global;
 
     LUAU_ASSERT(pageSize - int(offsetof(lua_Page, data)) >= blockSize * blockCount);
 
-    lua_Page* page = (lua_Page*)(*g->frealloc)(g->ud, NULL, 0, pageSize);
-    if (!page)
-        luaD_throw(L, LUA_ERRMEM);
+    lua_Page* page;
 
-    ASAN_POISON_MEMORY_REGION(page->data, blockSize * blockCount);
+    if (FFlag::LuauCageSplitData)
+    {
+        if (path == AllocationPath::CagedRealloc)
+            page = (lua_Page*)newblock<nothrow>(L, sizeclass(sizeof(lua_Page)));
+        else
+            page = (lua_Page*)(*g->frealloc)(g->ud, nullptr, 0, pageSize);
+    }
+    else
+    {
+        page = (lua_Page*)pagealloc_DEPRECATED<path, type>(g, NULL, 0, pageSize);
+    }
+
+    if (!page)
+    {
+        if (nothrow)
+            return nullptr;
+        else
+            luaD_throw(L, LUA_ERRMEM);
+    }
+
+    if (FFlag::LuauCageSplitData && path == AllocationPath::CagedRealloc)
+    {
+        LUAU_ASSERT(g->cagealloc);
+        page->dataptr = (char*)(*g->cagealloc)(g->cageud, nullptr, 0, size_t(blockSize * blockCount), type);
+
+        if (!page->dataptr)
+        {
+            freeblock(L, sizeclass(sizeof(lua_Page)), page);
+
+            if (nothrow)
+                return nullptr;
+            else
+                luaD_throw(L, LUA_ERRMEM);
+        }
+
+        ASAN_POISON_MEMORY_REGION(page->dataptr, size_t(blockSize * blockCount));
+    }
+    else
+    {
+        ASAN_POISON_MEMORY_REGION(page->data, blockSize * blockCount);
+    }
 
     // setup page header
     page->prev = NULL;
@@ -266,6 +359,9 @@ static lua_Page* newpage(lua_State* L, lua_Page** pageset, int pageSize, int blo
     page->freeNext = (blockCount - 1) * blockSize;
     page->busyBlocks = 0;
 
+    if (FFlag::LuauCageSplitData)
+        page->flags = path == AllocationPath::CagedRealloc ? 1 : 0;
+
     if (pageset)
     {
         page->listnext = *pageset;
@@ -280,6 +376,7 @@ static lua_Page* newpage(lua_State* L, lua_Page** pageset, int pageSize, int blo
 // this is part of a cold path in newblock and newgcoblock
 // it is marked as noinline to prevent it from being inlined into those functions
 // if it is inlined, then the compiler may determine those functions are "too big" to be profitably inlined, which results in reduced performance
+template<AllocationPath path, int type, bool nothrow>
 LUAU_NOINLINE static lua_Page* newclasspage(lua_State* L, lua_Page** freepageset, lua_Page** pageset, uint8_t sizeClass, bool storeMetadata)
 {
     int sizeOfClass = kSizeClassConfig.sizeOfClass[sizeClass];
@@ -287,7 +384,7 @@ LUAU_NOINLINE static lua_Page* newclasspage(lua_State* L, lua_Page** freepageset
     int blockSize = sizeOfClass + (storeMetadata ? kBlockHeader : 0);
     int blockCount = (pageSize - offsetof(lua_Page, data)) / blockSize;
 
-    lua_Page* page = newpage(L, pageset, pageSize, blockSize, blockCount);
+    lua_Page* page = newpage<path, type, nothrow>(L, pageset, pageSize, blockSize, blockCount);
 
     // prepend a page to page freelist (which is empty because we only ever allocate a new page when it is!)
     LUAU_ASSERT(!freepageset[sizeClass]);
@@ -296,6 +393,7 @@ LUAU_NOINLINE static lua_Page* newclasspage(lua_State* L, lua_Page** freepageset
     return page;
 }
 
+template<AllocationPath path, int type>
 static void freepage(lua_State* L, lua_Page** pageset, lua_Page* page)
 {
     global_State* g = L->global;
@@ -312,10 +410,36 @@ static void freepage(lua_State* L, lua_Page** pageset, lua_Page* page)
             *pageset = page->listnext;
     }
 
-    // so long
-    (*g->frealloc)(g->ud, page, page->pageSize, 0);
+    if (FFlag::LuauCageSplitData)
+    {
+        if (path == AllocationPath::CagedRealloc)
+        {
+            int blockCount = (page->pageSize - offsetof(lua_Page, data)) / page->blockSize;
+            int dataSize = page->blockSize * blockCount;
+
+            ASAN_UNPOISON_MEMORY_REGION(page->dataptr, dataSize);
+
+            LUAU_ASSERT(g->cagealloc);
+            (*g->cagealloc)(g->cageud, page->dataptr, dataSize, 0, type);
+            freeblock(L, sizeclass(sizeof(lua_Page)), page);
+        }
+        else
+        {
+            ASAN_UNPOISON_MEMORY_REGION(page, page->pageSize);
+
+            (*g->frealloc)(g->ud, page, page->pageSize, 0);
+        }
+    }
+    else
+    {
+        ASAN_UNPOISON_MEMORY_REGION(page, page->pageSize);
+
+        // so long
+        pagealloc_DEPRECATED<path, type>(g, page, page->pageSize, 0);
+    }
 }
 
+template<AllocationPath path, int type>
 static void freeclasspage(lua_State* L, lua_Page** freepageset, lua_Page** pageset, lua_Page* page, uint8_t sizeClass)
 {
     // remove page from freelist
@@ -327,9 +451,10 @@ static void freeclasspage(lua_State* L, lua_Page** freepageset, lua_Page** pages
     else if (freepageset[sizeClass] == page)
         freepageset[sizeClass] = page->next;
 
-    freepage(L, pageset, page);
+    freepage<path, type>(L, pageset, page);
 }
 
+template<bool nothrow>
 static void* newblock(lua_State* L, int sizeClass)
 {
     global_State* g = L->global;
@@ -337,7 +462,12 @@ static void* newblock(lua_State* L, int sizeClass)
 
     // slow path: no page in the freelist, allocate a new one
     if (!page)
-        page = newclasspage(L, g->freepages, debugpageset(&g->allpages), sizeClass, true);
+    {
+        page = newclasspage<AllocationPath::Frealloc, 0, nothrow>(L, g->freepages, debugpageset(&g->allpages), sizeClass, true);
+
+        if (nothrow && !page)
+            return nullptr;
+    }
 
     LUAU_ASSERT(!page->prev);
     LUAU_ASSERT(page->freeList || page->freeNext >= 0);
@@ -378,14 +508,18 @@ static void* newblock(lua_State* L, int sizeClass)
     return (char*)block + kBlockHeader;
 }
 
+template<AllocationPath path, int type>
 static LUAU_FORCEINLINE void* newgcoblock(lua_State* L, int sizeClass)
 {
     global_State* g = L->global;
-    lua_Page* page = g->freegcopages[sizeClass];
+    lua_Page** freepages = freegcopages<path, type>(g);
+    lua_Page** allpages = allgcopages<path, type>(g);
+
+    lua_Page* page = freepages[sizeClass];
 
     // slow path: no page in the freelist, allocate a new one
     if (!page)
-        page = newclasspage(L, g->freegcopages, &g->allgcopages, sizeClass, false);
+        page = newclasspage<path, type, false>(L, freepages, allpages, sizeClass, false);
 
     LUAU_ASSERT(!page->prev);
     LUAU_ASSERT(page->freeList || page->freeNext >= 0);
@@ -395,7 +529,10 @@ static LUAU_FORCEINLINE void* newgcoblock(lua_State* L, int sizeClass)
 
     if (page->freeNext >= 0)
     {
-        block = &page->data + page->freeNext;
+        if (FFlag::LuauCageSplitData && path == AllocationPath::CagedRealloc)
+            block = page->dataptr + page->freeNext;
+        else
+            block = &page->data + page->freeNext;
         ASAN_UNPOISON_MEMORY_REGION(block, page->blockSize);
 
         page->freeNext -= page->blockSize;
@@ -414,7 +551,7 @@ static LUAU_FORCEINLINE void* newgcoblock(lua_State* L, int sizeClass)
     // if we allocate the last block out of a page, we need to remove it from free list
     if (!page->freeList && page->freeNext < 0)
     {
-        g->freegcopages[sizeClass] = page->next;
+        freepages[sizeClass] = page->next;
         if (page->next)
             page->next->prev = NULL;
         page->next = NULL;
@@ -434,7 +571,11 @@ static void freeblock(lua_State* L, int sizeClass, void* block)
     lua_Page* page = (lua_Page*)metadata(block);
     LUAU_ASSERT(page && page->busyBlocks > 0);
     LUAU_ASSERT(size_t(page->blockSize) == kSizeClassConfig.sizeOfClass[sizeClass] + kBlockHeader);
-    LUAU_ASSERT(block >= page->data && block < (char*)page + page->pageSize);
+
+    if (FFlag::LuauCageSplitData && page->flags == 1)
+        LUAU_ASSERT(block >= page->dataptr && block < page->dataptr + (page->pageSize - offsetof(lua_Page, data)));
+    else
+        LUAU_ASSERT(block >= page->data && block < (char*)page + page->pageSize);
 
     // if the page wasn't in the page free list, it should be now since it got a block!
     if (!page->freeList && page->freeNext < 0)
@@ -458,16 +599,23 @@ static void freeblock(lua_State* L, int sizeClass, void* block)
 
     // if it's the last block in the page, we don't need the page
     if (page->busyBlocks == 0)
-        freeclasspage(L, g->freepages, debugpageset(&g->allpages), page, sizeClass);
+        freeclasspage<AllocationPath::Frealloc, 0>(L, g->freepages, debugpageset(&g->allpages), page, sizeClass);
 }
 
+template<AllocationPath path, int type>
 static LUAU_FORCEINLINE void freegcoblock(lua_State* L, int sizeClass, void* block, lua_Page* page)
 {
     LUAU_ASSERT(page && page->busyBlocks > 0);
     LUAU_ASSERT(page->blockSize == kSizeClassConfig.sizeOfClass[sizeClass]);
-    LUAU_ASSERT(block >= page->data && block < (char*)page + page->pageSize);
+
+    if (FFlag::LuauCageSplitData && path == AllocationPath::CagedRealloc)
+        LUAU_ASSERT(block >= page->dataptr && block < page->dataptr + (page->pageSize - offsetof(lua_Page, data)));
+    else
+        LUAU_ASSERT(block >= page->data && block < (char*)page + page->pageSize);
 
     global_State* g = L->global;
+    lua_Page** freepages = freegcopages<path, type>(g);
+    lua_Page** allpages = allgcopages<path, type>(g);
 
     // if the page wasn't in the page free list, it should be now since it got a block!
     if (!page->freeList && page->freeNext < 0)
@@ -475,10 +623,10 @@ static LUAU_FORCEINLINE void freegcoblock(lua_State* L, int sizeClass, void* blo
         LUAU_ASSERT(!page->prev);
         LUAU_ASSERT(!page->next);
 
-        page->next = g->freegcopages[sizeClass];
+        page->next = freepages[sizeClass];
         if (page->next)
             page->next->prev = page;
-        g->freegcopages[sizeClass] = page;
+        freepages[sizeClass] = page;
     }
 
     // when separate block metadata is not used, free list link is stored inside the block data itself
@@ -491,7 +639,7 @@ static LUAU_FORCEINLINE void freegcoblock(lua_State* L, int sizeClass, void* blo
 
     // if it's the last block in the page, we don't need the page
     if (page->busyBlocks == 0)
-        freeclasspage(L, g->freegcopages, &g->allgcopages, page, sizeClass);
+        freeclasspage<path, type>(L, freepages, allpages, page, sizeClass);
 }
 
 void* luaM_new_(lua_State* L, size_t nsize, uint8_t memcat)
@@ -500,7 +648,7 @@ void* luaM_new_(lua_State* L, size_t nsize, uint8_t memcat)
 
     int nclass = sizeclass(nsize);
 
-    void* block = nclass >= 0 ? newblock(L, nclass) : (*g->frealloc)(g->ud, NULL, 0, nsize);
+    void* block = nclass >= 0 ? newblock<false>(L, nclass) : (*g->frealloc)(g->ud, NULL, 0, nsize);
     if (block == NULL && nsize > 0)
         luaD_throw(L, LUA_ERRMEM);
 
@@ -509,13 +657,35 @@ void* luaM_new_(lua_State* L, size_t nsize, uint8_t memcat)
 
     if (LUAU_UNLIKELY(!!g->cb.onallocate))
     {
-        g->cb.onallocate(L, 0, nsize);
+        g->cb.onallocate(L, block, 0, nsize, memcat, LUA_T_ALL, 0);
     }
 
     return block;
 }
 
-GCObject* luaM_newgco_(lua_State* L, size_t nsize, uint8_t memcat)
+void* luaM_trynew_(lua_State* L, size_t nsize, uint8_t memcat)
+{
+    LUAU_ASSERT(nsize != 0);
+    global_State* g = L->global;
+
+    int nclass = sizeclass(nsize);
+
+    void* block = nclass >= 0 ? newblock<true>(L, nclass) : (*g->frealloc)(g->ud, NULL, 0, nsize);
+    if (block == NULL)
+        return nullptr;
+
+    g->totalbytes += nsize;
+    g->memcatbytes[memcat] += nsize;
+
+    if (LUAU_UNLIKELY(!!g->cb.onallocate))
+    {
+        g->cb.onallocate(L, block, 0, nsize, memcat, LUA_T_ALL, 0);
+    }
+
+    return block;
+}
+
+GCObject* luaM_newgco_(lua_State* L, size_t nsize, uint8_t memcat, int tt, int tag)
 {
     // we need to accommodate space for link for free blocks (freegcolink)
     LUAU_ASSERT(nsize >= kGCOLinkOffset + sizeof(void*));
@@ -528,11 +698,11 @@ GCObject* luaM_newgco_(lua_State* L, size_t nsize, uint8_t memcat)
 
     if (nclass >= 0)
     {
-        block = newgcoblock(L, nclass);
+        block = newgcoblock<AllocationPath::Frealloc, 0>(L, nclass);
     }
     else
     {
-        lua_Page* page = newpage(L, &g->allgcopages, offsetof(lua_Page, data) + int(nsize), int(nsize), 1);
+        lua_Page* page = newpage<AllocationPath::Frealloc, 0, false>(L, &g->allgcopages, offsetof(lua_Page, data) + int(nsize), int(nsize), 1);
 
         block = &page->data;
         ASAN_UNPOISON_MEMORY_REGION(block, page->blockSize);
@@ -549,13 +719,108 @@ GCObject* luaM_newgco_(lua_State* L, size_t nsize, uint8_t memcat)
 
     if (LUAU_UNLIKELY(!!g->cb.onallocate))
     {
-        g->cb.onallocate(L, 0, nsize);
+        g->cb.onallocate(L, block, 0, nsize, memcat, tt, tag);
     }
 
     return (GCObject*)block;
 }
 
-GCObject* luaM_newgcofixed_(lua_State* L, size_t nsize, uint8_t memcat)
+GCObject* luaM_newgcocaged_(lua_State* L, size_t nsize, uint8_t memcat, int tt, int tag)
+{
+    LUAU_ASSERT(FFlag::LuauBufferCage);
+    // we need to accommodate space for link for free blocks (freegcolink)
+    LUAU_ASSERT(nsize >= kGCOLinkOffset + sizeof(void*));
+
+    global_State* g = L->global;
+
+    int nclass = sizeclass(nsize);
+
+    void* block = NULL;
+
+    LUAU_ASSERT(g->cagealloc);
+
+    if (nclass >= 0)
+    {
+        block = newgcoblock<AllocationPath::CagedRealloc, LUA_TBUFFER>(L, nclass);
+    }
+    else
+    {
+        lua_Page* page =
+            newpage<AllocationPath::CagedRealloc, LUA_TBUFFER, false>(L, &g->allgcopages_cage, offsetof(lua_Page, data) + int(nsize), int(nsize), 1);
+
+        if (FFlag::LuauCageSplitData)
+            block = page->dataptr;
+        else
+            block = &page->data;
+        ASAN_UNPOISON_MEMORY_REGION(block, page->blockSize);
+
+        page->freeNext -= page->blockSize;
+        page->busyBlocks++;
+    }
+
+    if (block == NULL && nsize > 0)
+        luaD_throw(L, LUA_ERRMEM);
+
+    g->totalbytes += nsize;
+    g->memcatbytes[memcat] += nsize;
+
+    if (LUAU_UNLIKELY(!!g->cb.onallocate))
+    {
+        g->cb.onallocate(L, block, 0, nsize, memcat, tt, tag);
+    }
+
+    return (GCObject*)block;
+}
+
+template<AllocationPath path, int type>
+GCObject* luaM_newgcotagged_(lua_State* L, size_t nsize, uint8_t memcat)
+{
+    // we need to accommodate space for link for free blocks (freegcolink)
+    LUAU_ASSERT(nsize >= kGCOLinkOffset + sizeof(void*));
+
+    global_State* g = L->global;
+
+    int nclass = sizeclass(nsize);
+
+    void* block = NULL;
+
+    if (nclass >= 0)
+    {
+        block = newgcoblock<path, type>(L, nclass);
+    }
+    else
+    {
+        lua_Page* page = newpage<path, type, false>(L, allgcopages<path, type>(g), offsetof(lua_Page, data) + int(nsize), int(nsize), 1);
+
+        if (FFlag::LuauCageSplitData && path == AllocationPath::CagedRealloc)
+            block = page->dataptr;
+        else
+            block = &page->data;
+        ASAN_UNPOISON_MEMORY_REGION(block, page->blockSize);
+
+        page->freeNext -= page->blockSize;
+        page->busyBlocks++;
+    }
+
+    if (block == NULL && nsize > 0)
+        luaD_throw(L, LUA_ERRMEM);
+
+    g->totalbytes += nsize;
+    g->memcatbytes[memcat] += nsize;
+
+    if (LUAU_UNLIKELY(!!g->cb.onallocate))
+    {
+        g->cb.onallocate(L, block, 0, nsize, memcat, type, 0);
+    }
+
+    return (GCObject*)block;
+}
+
+// Instantiations for known uses
+template GCObject* luaM_newgcotagged_<AllocationPath::Frealloc, LUA_TBUFFER>(lua_State* L, size_t, uint8_t);
+template GCObject* luaM_newgcotagged_<AllocationPath::CagedRealloc, LUA_TBUFFER>(lua_State* L, size_t, uint8_t);
+
+GCObject* luaM_newgcofixed_(lua_State* L, size_t nsize, uint8_t memcat, int tt)
 {
     // we need to accommodate space for link for free blocks (freegcolink)
     LUAU_ASSERT(nsize >= kGCOLinkOffset + sizeof(void*));
@@ -565,13 +830,18 @@ GCObject* luaM_newgcofixed_(lua_State* L, size_t nsize, uint8_t memcat)
     int nclass = sizeclass(nsize);
     LUAU_ASSERT(nclass >= 0);
 
-    void* block = newgcoblock(L, nclass);
+    void* block = newgcoblock<AllocationPath::Frealloc, 0>(L, nclass);
 
     if (block == nullptr)
         luaD_throw(L, LUA_ERRMEM);
 
     g->totalbytes += nsize;
     g->memcatbytes[memcat] += nsize;
+
+    if (LUAU_UNLIKELY(!!g->cb.onallocate))
+    {
+        g->cb.onallocate(L, block, 0, nsize, memcat, tt, 0);
+    }
 
     return (GCObject*)block;
 }
@@ -580,6 +850,11 @@ void luaM_free_(lua_State* L, void* block, size_t osize, uint8_t memcat)
 {
     global_State* g = L->global;
     LUAU_ASSERT((osize == 0) == (block == NULL));
+
+    if (LUAU_UNLIKELY(!!g->cb.onfree))
+    {
+        g->cb.onfree(L, block);
+    }
 
     int oclass = sizeclass(osize);
 
@@ -597,13 +872,17 @@ void luaM_freegco_(lua_State* L, GCObject* block, size_t osize, uint8_t memcat, 
     global_State* g = L->global;
     LUAU_ASSERT((osize == 0) == (block == NULL));
 
+    if (LUAU_UNLIKELY(!!g->cb.onfree))
+    {
+        g->cb.onfree(L, block);
+    }
+
     int oclass = sizeclass(osize);
 
     if (oclass >= 0)
     {
         block->gch.tt = LUA_TNIL;
-
-        freegcoblock(L, oclass, block, page);
+        freegcoblock<AllocationPath::Frealloc, 0>(L, oclass, block, page);
     }
     else
     {
@@ -611,7 +890,7 @@ void luaM_freegco_(lua_State* L, GCObject* block, size_t osize, uint8_t memcat, 
         LUAU_ASSERT(size_t(page->blockSize) == osize);
         LUAU_ASSERT((void*)block == page->data);
 
-        freepage(L, &g->allgcopages, page);
+        freepage<AllocationPath::Frealloc, 0>(L, &g->allgcopages, page);
     }
 
     g->totalbytes -= osize;
@@ -622,16 +901,99 @@ void luaM_freegcofixed_(lua_State* L, GCObject* block, size_t osize, uint8_t mem
 {
     global_State* g = L->global;
 
+    if (LUAU_UNLIKELY(!!g->cb.onfree))
+    {
+        g->cb.onfree(L, block);
+    }
+
     int oclass = sizeclass(osize);
     LUAU_ASSERT(oclass >= 0);
 
+
     block->gch.tt = LUA_TNIL;
 
-    freegcoblock(L, oclass, block, page);
+    freegcoblock<AllocationPath::Frealloc, 0>(L, oclass, block, page);
 
     g->totalbytes -= osize;
     g->memcatbytes[memcat] -= osize;
 }
+
+void luaM_freegcocaged_(lua_State* L, GCObject* block, size_t osize, uint8_t memcat, lua_Page* page)
+{
+    LUAU_ASSERT(FFlag::LuauBufferCage);
+    global_State* g = L->global;
+    LUAU_ASSERT((osize == 0) == (block == NULL));
+    LUAU_ASSERT(g->cagealloc);
+
+    if (LUAU_UNLIKELY(!!g->cb.onfree))
+    {
+        g->cb.onfree(L, block);
+    }
+
+    int oclass = sizeclass(osize);
+
+    if (oclass >= 0)
+    {
+        block->gch.tt = LUA_TNIL;
+
+        freegcoblock<AllocationPath::CagedRealloc, LUA_TBUFFER>(L, oclass, block, page);
+    }
+    else
+    {
+        LUAU_ASSERT(page->busyBlocks == 1);
+        LUAU_ASSERT(size_t(page->blockSize) == osize);
+
+        if (FFlag::LuauCageSplitData)
+            LUAU_ASSERT((void*)block == page->dataptr);
+        else
+            LUAU_ASSERT((void*)block == page->data);
+
+        freepage<AllocationPath::CagedRealloc, LUA_TBUFFER>(L, &g->allgcopages_cage, page);
+    }
+
+    g->totalbytes -= osize;
+    g->memcatbytes[memcat] -= osize;
+}
+
+template<AllocationPath path, int type>
+LUAI_FUNC void luaM_freegcotagged_(lua_State* L, GCObject* block, size_t osize, uint8_t memcat, lua_Page* page)
+{
+    global_State* g = L->global;
+    LUAU_ASSERT((osize == 0) == (block == NULL));
+
+    if (LUAU_UNLIKELY(!!g->cb.onfree))
+    {
+        g->cb.onfree(L, block);
+    }
+
+    int oclass = sizeclass(page->blockSize);
+
+    if (oclass >= 0)
+    {
+        block->gch.tt = LUA_TNIL;
+
+        freegcoblock<path, type>(L, oclass, block, page);
+    }
+    else
+    {
+        LUAU_ASSERT(page->busyBlocks == 1);
+        LUAU_ASSERT(size_t(page->blockSize) == osize);
+
+        if (FFlag::LuauCageSplitData && path == AllocationPath::CagedRealloc)
+            LUAU_ASSERT((void*)block == page->dataptr);
+        else
+            LUAU_ASSERT((void*)block == page->data);
+
+        freepage<path, type>(L, allgcopages<path, type>(g), page);
+    }
+
+    g->totalbytes -= osize;
+    g->memcatbytes[memcat] -= osize;
+}
+
+// Instantiations for known uses
+template void luaM_freegcotagged_<AllocationPath::Frealloc, LUA_TBUFFER>(lua_State* L, GCObject*, size_t, uint8_t, lua_Page*);
+template void luaM_freegcotagged_<AllocationPath::CagedRealloc, LUA_TBUFFER>(lua_State* L, GCObject*, size_t, uint8_t, lua_Page*);
 
 void* luaM_realloc_(lua_State* L, void* block, size_t osize, size_t nsize, uint8_t memcat)
 {
@@ -642,10 +1004,15 @@ void* luaM_realloc_(lua_State* L, void* block, size_t osize, size_t nsize, uint8
     int oclass = sizeclass(osize);
     void* result;
 
+    if (LUAU_UNLIKELY(!!g->cb.onfree) && block != NULL)
+    {
+        g->cb.onfree(L, block);
+    }
+
     // if either block needs to be allocated using a block allocator, we can't use realloc directly
     if (nclass >= 0 || oclass >= 0)
     {
-        result = nclass >= 0 ? newblock(L, nclass) : (*g->frealloc)(g->ud, NULL, 0, nsize);
+        result = nclass >= 0 ? newblock<false>(L, nclass) : (*g->frealloc)(g->ud, NULL, 0, nsize);
         if (result == NULL && nsize > 0)
             luaD_throw(L, LUA_ERRMEM);
 
@@ -670,7 +1037,7 @@ void* luaM_realloc_(lua_State* L, void* block, size_t osize, size_t nsize, uint8
 
     if (LUAU_UNLIKELY(!!g->cb.onallocate))
     {
-        g->cb.onallocate(L, osize, nsize);
+        g->cb.onallocate(L, result, osize, nsize, memcat, LUA_T_ALL, 0);
     }
 
     return result;
@@ -682,7 +1049,7 @@ void luaM_getpagewalkinfo(lua_Page* page, char** start, char** end, int* busyBlo
 
     LUAU_ASSERT(page->freeNext >= -page->blockSize && page->freeNext <= (blockCount - 1) * page->blockSize);
 
-    char* data = page->data; // silences ubsan when indexing page->data
+    char* data = FFlag::LuauCageSplitData && page->flags == 1 ? page->dataptr : page->data; // silences ubsan when indexing page->data
 
     *start = data + page->freeNext + page->blockSize;
     *end = data + blockCount * page->blockSize;
@@ -742,5 +1109,31 @@ void luaM_visitgco(lua_State* L, void* context, bool (*visitor)(void* context, l
         luaM_visitpage(curr, context, visitor);
 
         curr = next;
+    }
+
+    for (lua_Page* curr = g->allgcopages_cage; curr;)
+    {
+        lua_Page* next = curr->listnext; // block visit might destroy the page
+
+        luaM_visitpage(curr, context, visitor);
+
+        curr = next;
+    }
+
+    if (FFlag::LuauBufferSweep)
+    {
+        for (int i = 0; i < TAGGED_PAGESET_SIZE; i++)
+        {
+            LuauPageset& pageset = g->taggedpageset[i];
+
+            for (lua_Page* curr = pageset.allpages; curr;)
+            {
+                lua_Page* next = curr->listnext; // block visit might destroy the page
+
+                luaM_visitpage(curr, context, visitor);
+
+                curr = next;
+            }
+        }
     }
 }

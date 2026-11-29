@@ -20,7 +20,6 @@ struct Constant
         Type_Nil,
         Type_Boolean,
         Type_Number,
-        Type_Integer,
         Type_Vectorf,
         Type_Vectord,
         Type_String,
@@ -34,7 +33,6 @@ struct Constant
     {
         bool valueBoolean;
         double valueNumber;
-        int64_t valueInteger64;
         float valueVectorf[4];
         double valueVectord[4];
         size_t valueTable;                 // index pointing to constant table entry with table's constant properties
@@ -60,7 +58,7 @@ enum TableConstantKind
     NotConstant
 };
 
-void buildTableConstantMap(DenseHashMap2<AstLocal*, TableConstantKind>& result, const DenseHashMap2<AstLocal*, Variable>& variables, AstNode* root);
+void buildTableConstantMap(DenseHashMap<AstLocal*, TableConstantKind>& result, const DenseHashMap<AstLocal*, Variable>& variables, AstNode* root);
 
 struct ExprConstantChange
 {
@@ -79,20 +77,20 @@ struct LocalConstantChange
 using ExprConstantChangeLog = std::vector<ExprConstantChange>;
 using LocalConstantChangeLog = std::vector<LocalConstantChange>;
 
-void undoChanges(DenseHashMap2<AstExpr*, Constant>& constants, const ExprConstantChangeLog& changes);
-void undoChanges(DenseHashMap2<AstLocal*, Constant>& locals, const LocalConstantChangeLog& changes);
+void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, const ExprConstantChangeLog& changes);
+void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, const LocalConstantChangeLog& changes);
 
 void foldConstants(
-    DenseHashMap2<AstExpr*, Constant>& constants,
-    DenseHashMap2<AstLocal*, Variable>& variables,
-    DenseHashMap2<AstLocal*, Constant>& locals,
-    const DenseHashMap2<AstExprCall*, int>* builtins,
+    DenseHashMap<AstExpr*, Constant>& constants,
+    DenseHashMap<AstLocal*, Variable>& variables,
+    DenseHashMap<AstLocal*, Constant>& locals,
+    const DenseHashMap<AstExprCall*, int>* builtins,
     bool foldLibraryK,
     bool vectorDoublePrecision,
     LibraryMemberConstantCallback libraryMemberConstantCb,
     AstNode* root,
     AstNameTable& stringTable,
-    const DenseHashMap2<AstLocal*, TableConstantKind>& tableConstants,
+    const DenseHashMap<AstLocal*, TableConstantKind>& tableConstants,
     ExprConstantChangeLog* exprChangeLog = nullptr,
     LocalConstantChangeLog* localChangeLog = nullptr
 );

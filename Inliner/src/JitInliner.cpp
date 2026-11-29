@@ -3,7 +3,9 @@
 
 #include "Luau/Bytecode.h"
 #include "Luau/BytecodeCallInliner.h"
+#include "Luau/BytecodeDump.h"
 #include "Luau/BytecodeGraph.h"
+#include "Luau/BytecodeSlotAllocation.h"
 #include "Luau/BytecodeUtils.h"
 #include "Luau/Common.h"
 #include "Luau/Sccp.h"
@@ -26,8 +28,11 @@ LUAU_FASTINTVARIABLE(LuauJitInlineThreshold, 25)
 LUAU_FASTINTVARIABLE(LuauJitInlineThresholdMaxBoost, 300)
 LUAU_FASTINTVARIABLE(LuauJitInlineSmallFunSize, 128)
 LUAU_FASTINTVARIABLE(LuauJitInlineTooLongFunSize, 0xFFFF);
-
 LUAU_FASTFLAGVARIABLE(LuauBytecodeFold)
+LUAU_FASTFLAGVARIABLE(LuauBytecodeSlotAlloc)
+LUAU_FASTFLAGVARIABLE(DebugLuauBytecodeSlotAllocStats)
+LUAU_FASTFLAG(LuauRuntimeFeedback)
+LUAU_FASTFLAG(LuauSkipDebugLocked)
 
 using namespace Luau::Bytecode;
 
@@ -38,6 +43,8 @@ namespace JitInliner
 
 using RuntimeBcFunction = BcFunction<TValue*>;
 
+constexpr uint32_t kUnassignedPC = ~0;
+
 std::optional<std::pair<RuntimeBcFunction, BcOp>> buildGraphFromProto(Proto* p, std::optional<uint32_t> callPc = {})
 {
     RuntimeBcFunction fn;
@@ -47,6 +54,7 @@ std::optional<std::pair<RuntimeBcFunction, BcOp>> buildGraphFromProto(Proto* p, 
     fn.nups = p->nups;
     fn.is_vararg = static_cast<bool>(p->is_vararg);
     fn.flags = p->flags;
+    fn.linedefined = p->linedefined;
 
     uint8_t* typeinfo = p->typeinfo;
     fn.typeInfo = std::string_view(reinterpret_cast<char*>(typeinfo), p->sizetypeinfo);
@@ -59,6 +67,28 @@ std::optional<std::pair<RuntimeBcFunction, BcOp>> buildGraphFromProto(Proto* p, 
     for (int i = 0; i < p->sizep; i++)
         fn.protos[i] = i;
 
+    fn.feedbackSlots.resize(p->feedbackvecsize);
+    for (uint32_t i = 0; i < p->feedbackvecsize; ++i)
+    {
+        FeedbackVectorSlot& runtimeSlot = p->feedbackvec[i];
+        BcFeedbackSlot& graphSlot = fn.feedbackSlots[i];
+
+        if (runtimeSlot.kind == FeedbackVectorSlotKind::CALL_TARGET)
+        {
+            graphSlot.kind = LFT_CALLTARGET;
+            graphSlot.callTarget.inst = runtimeSlot.call_target.pc;
+        }
+        else if (runtimeSlot.kind == FeedbackVectorSlotKind::CONSTRUCT)
+        {
+            graphSlot.kind = LFT_CONSTRUCT;
+            graphSlot.construct.shape = runtimeSlot.construct.shape;
+        }
+        else
+        {
+            LUAU_ASSERT(!"unknown feedback slot kind");
+        }
+    }
+
     std::vector<uint32_t> lines(p->sizecode, 0);
     if (p->lineinfo != nullptr && p->abslineinfo != nullptr)
         for (int i = 0; i < p->sizecode; i++)
@@ -68,21 +98,37 @@ std::optional<std::pair<RuntimeBcFunction, BcOp>> buildGraphFromProto(Proto* p, 
     BytecodeGraphParser<TValue*> graphParser(fn);
 
     Instruction* code = p->code;
+    const LuauOpcode callFbOpcode = static_cast<LuauOpcode>(LOP_CALLFB);
     if (!graphParser.rebuildGraph(code, p->sizecode, lines, insnsPC))
         return {};
+
+    for (BcFeedbackSlot& graphSlot : fn.feedbackSlots)
+    {
+        if (graphSlot.kind == LFT_CALLTARGET)
+        {
+            if (graphSlot.callTarget.inst == kUnassignedPC)
+                continue;
+
+            LUAU_ASSERT(graphSlot.callTarget.inst < uint32_t(insnsPC.size()));
+            LUAU_ASSERT(LUAU_INSN_OP(code[graphSlot.callTarget.inst]) == callFbOpcode);
+            graphSlot.callTarget.inst = insnsPC[graphSlot.callTarget.inst];
+        }
+    }
 
     BcOp callOp;
     if (callPc)
     {
-        LUAU_ASSERT(*callPc < insnsPC.size());
+        if (*callPc == kUnassignedPC)
+            return {};
+
+        LUAU_ASSERT(*callPc < uint32_t(insnsPC.size()));
+        LUAU_ASSERT(LUAU_INSN_OP(code[*callPc]) == callFbOpcode);
         callOp = BcOp{BcOpKind::Inst, insnsPC[*callPc]};
         LUAU_ASSERT(fn.inst(callOp)->op == LOP_CALLFB);
     }
 
     return {{fn, callOp}};
 }
-
-constexpr uint32_t kUnassignedPC = ~0;
 
 std::optional<CodeData> emitCode(lua_State* L, RuntimeBcFunction& graph, std::vector<Proto*>& protos)
 {
@@ -97,12 +143,44 @@ std::optional<CodeData> emitCode(lua_State* L, RuntimeBcFunction& graph, std::ve
 
     bcb.foldJumps();
 
-    std::vector<uint32_t> remap = bcb.expandJumps();
+    bool hasLongJumpError = false;
+    std::vector<uint32_t> remap = bcb.expandJumps(hasLongJumpError);
+
+    if (hasLongJumpError)
+        return {};
+
     if (remap.size() > 0)
     {
         LUAU_ASSERT(insnsPC.size() <= remap.size());
         for (size_t i = 0; i < insnsPC.size(); i++)
-            insnsPC[i] = remap[insnsPC[i]];
+            insnsPC[i] = insnsPC[i] == kUnassignedPC ? kUnassignedPC : remap[insnsPC[i]];
+    }
+
+    for (uint32_t i = 0; i < graph.feedbackSlots.size(); ++i)
+    {
+        BcFeedbackSlot& slot = graph.feedbackSlots[i];
+        uint32_t slotId = ~0u;
+
+        if (slot.kind == LFT_CALLTARGET)
+        {
+            uint32_t pc = kUnassignedPC;
+
+            if (slot.callTarget.inst != kUnassignedPC)
+                pc = insnsPC[slot.callTarget.inst];
+
+            slotId = bcb.addCallTargetSlot(pc);
+        }
+        else if (slot.kind == LFT_CONSTRUCT)
+        {
+            LUAU_ASSERT(slot.construct.shape < graph.constants.size());
+            slotId = bcb.addConstructSlot(slot.construct.shape);
+        }
+        else
+        {
+            LUAU_ASSERT(!"unknown feedback slot kind");
+        }
+
+        LUAU_ASSERT(slotId == i);
     }
 
     auto res = bcb.finishAndDumpCode(graph.maxstacksize, graph.nups);
@@ -166,18 +244,43 @@ Proto* createInlinedProto(lua_State* L, Proto* caller, Proto* target, RuntimeBcF
     p->bytecodeid = caller->bytecodeid;
     p->cost = caller->cost;
 
+    if (FFlag::LuauRuntimeFeedback || FFlag::LuauSkipDebugLocked)
+        p->execflags = caller->execflags;
+
     uint32_t feedbackvecsize = caller->feedbackvecsize + target->feedbackvecsize;
     p->feedbackvec = luaM_newarray(L, feedbackvecsize, FeedbackVectorSlot, L->activememcat);
     p->feedbackvecsize = feedbackvecsize;
     memcpy(p->feedbackvec, caller->feedbackvec, caller->feedbackvecsize * sizeof(FeedbackVectorSlot));
     memcpy(p->feedbackvec + caller->feedbackvecsize, target->feedbackvec, target->feedbackvecsize * sizeof(FeedbackVectorSlot));
 
-    for (uint32_t i = 0; i < std::min<uint32_t>(p->feedbackvecsize, uint32_t(codeData.fbSlotPCs.size())); i++)
-        if (codeData.fbSlotPCs[i] != kUnassignedPC)
+    LUAU_ASSERT(graph.feedbackSlots.size() == p->feedbackvecsize);
+    for (uint32_t i = 0; i < p->feedbackvecsize; ++i)
+    {
+        BcFeedbackSlot& graphSlot = graph.feedbackSlots[i];
+        FeedbackVectorSlot& runtimeSlot = p->feedbackvec[i];
+
+        if (graphSlot.kind == LFT_CALLTARGET)
         {
-            LUAU_ASSERT(p->feedbackvec[i].kind == FeedbackVectorSlotKind::CALL_TARGET);
-            p->feedbackvec[i].call_target.pc = codeData.fbSlotPCs[i];
+            LUAU_ASSERT(runtimeSlot.kind == FeedbackVectorSlotKind::CALL_TARGET);
+            // fbSlotPCs carries the remapped pc only for slots that survived into the new code
+            // slots whose call site was sealed or folded away get kUnassignedPC so the
+            // feedback vector never carries a stale pc from a previous code layout
+            if (i < codeData.fbSlotPCs.size() && codeData.fbSlotPCs[i] != kUnassignedPC)
+                runtimeSlot.call_target.pc = codeData.fbSlotPCs[i];
+            else
+                runtimeSlot.call_target.pc = kUnassignedPC;
         }
+        else if (graphSlot.kind == LFT_CONSTRUCT)
+        {
+            LUAU_ASSERT(runtimeSlot.kind == FeedbackVectorSlotKind::CONSTRUCT);
+            LUAU_ASSERT(graphSlot.construct.shape < graph.constants.size());
+            runtimeSlot.construct.shape = graphSlot.construct.shape;
+        }
+        else
+        {
+            LUAU_ASSERT(!"unknown feedback slot kind");
+        }
+    }
 
     p->deoptimized = caller;
     caller->optimized = p;
@@ -253,6 +356,49 @@ bool hasFoldableConstants(const RuntimeBcFunction& func)
     return false;
 }
 
+bool isEnvDependentOrUsesSelect(Proto* proto, bool crossEnv)
+{
+    Instruction* codeend = proto->code + proto->sizecode;
+    for (Instruction* pc = proto->code; pc < codeend;)
+    {
+        switch (LUAU_INSN_OP(*pc))
+        {
+        case LOP_GETIMPORT:
+        {
+            uint16_t importKIndex = LUAU_INSN_D(*pc);
+            LUAU_ASSERT(importKIndex < static_cast<uint16_t>(proto->sizek));
+            // if import is unresolved we cannot inline target, because globals can differ in the caller's env.
+            if (crossEnv && ttisnil(proto->k + importKIndex))
+                return true;
+            break;
+        }
+        case LOP_GETGLOBAL:
+        case LOP_SETGLOBAL:
+        case LOP_NEWCLOSURE:
+        case LOP_DUPCLOSURE:
+        {
+            if (crossEnv)
+                return true;
+            break;
+        }
+        case LOP_FASTCALL1:
+        case LOP_FASTCALL2:
+        case LOP_FASTCALL2K:
+        case LOP_FASTCALL3:
+        case LOP_FASTCALL:
+        {
+            if (LUAU_INSN_A(*pc) == LBF_SELECT_VARARG)
+                return true;
+            break;
+        }
+        default:
+            break;
+        }
+        pc += Luau::getOpLength(static_cast<LuauOpcode>(LUAU_INSN_OP(*pc)));
+    }
+    return false;
+}
+
 Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t pc)
 {
     LUAU_ASSERT(!caller->isC && !target->isC);
@@ -273,9 +419,27 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     if (targetProto->funid == callerProto->funid)
         return nullptr;
 
+    if (caller->env->safeenv == 0 || target->env->safeenv == 0)
+        return nullptr;
+
+    if (!FFlag::LuauSkipDebugLocked)
+    {
+        if (isEnvDependentOrUsesSelect(targetProto, caller->env != target->env))
+            return nullptr;
+    }
+
     // pick the latest optimized version for inlining
     while (targetProto->optimized != nullptr)
         targetProto = targetProto->optimized;
+
+    if (FFlag::LuauSkipDebugLocked)
+    {
+        if (((callerProto->execflags | targetProto->execflags) & PEF_DEBUGLOCKED) != 0)
+            return nullptr;
+
+        if (isEnvDependentOrUsesSelect(targetProto, caller->env != target->env))
+            return nullptr;
+    }
 
     if (callerProto->sizecode > FInt::LuauJitInlineTooLongFunSize || targetProto->sizecode > FInt::LuauJitInlineTooLongFunSize)
         return nullptr;
@@ -311,7 +475,7 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     if (!targetGraph)
         return nullptr;
 
-    if (!inlineCall(callerGraph->first, targetGraph->first, callerGraph->second, targetProto->funid, callerProto->feedbackvecsize))
+    if (!inlineCall(callerGraph->first, targetGraph->first, callerGraph->second, targetProto->funid))
         return nullptr;
 
     // impl must outlive emitCode and createInlinedProto
@@ -320,6 +484,23 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
     {
         impl.emplace(L, callerGraph->first);
         foldConstants(callerGraph->first, *impl);
+    }
+
+    if (FFlag::LuauBytecodeSlotAlloc)
+    {
+        SlotAllocationResult allocation = allocateBytecodeSlots(callerGraph->first);
+        if (FFlag::DebugLuauBytecodeSlotAllocStats)
+            fprintf(
+                stderr,
+                "BytecodeSlotAlloc function=%s old=%u new=%u applied=%d movesRemoved=%u movesRemaining=%u loopMovesRemaining=%u\n",
+                callerProto->debugname ? getstr(callerProto->debugname) : "",
+                unsigned(allocation.frameSizeBefore),
+                unsigned(allocation.frameSizeAfter),
+                int(allocation.applied),
+                allocation.movesRemoved,
+                allocation.movesRemaining,
+                allocation.loopMovesRemaining
+            );
     }
 
     std::vector<Proto*> protos;

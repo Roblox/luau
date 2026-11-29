@@ -2,7 +2,7 @@
 #include "Luau/AstQuery.h"
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Common.h"
-#include "Luau/DenseHash2.h"
+#include "Luau/DenseHash.h"
 #include "Luau/Frontend.h"
 #include "Luau/Parser.h"
 #include "Luau/RequireTracer.h"
@@ -21,11 +21,9 @@ LUAU_FASTFLAG(DebugLuauFreezeArena)
 LUAU_FASTFLAG(DebugLuauMagicTypes)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
-LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
-LUAU_FASTFLAG(LuauBidirectionalInferenceSimplifyTables)
-LUAU_FASTFLAG(LuauFrontendSourceNodeErase)
 LUAU_FASTFLAG(LuauCyclicRequireTypeInference)
-LUAU_FASTINT(LuauCyclicSccWarningThreshold)
+LUAU_FASTFLAG(LuauExportAnnotationBinding)
+LUAU_FASTFLAG(LuauCyclicRequireTopLevelAccessError)
 
 namespace
 {
@@ -89,7 +87,7 @@ struct FrontendFixture : BuiltinsFixture
 
     TypeId parseType(std::string_view src)
     {
-        return getFrontend().parseType(allocator, nameTable, NotNull{&getFrontend().iceHandler}, TypeCheckLimits{}, arena, src);
+        return getFrontend().parseType(allocator, nameTable, NotNull{&ice}, TypeCheckLimits{}, arena, src);
     }
 };
 
@@ -906,7 +904,7 @@ local _ = 0x10000000000000000
 
 TEST_CASE_FIXTURE(FrontendFixture, "discard_type_graphs")
 {
-    Frontend fe{&fileResolver, &configResolver, {false}};
+    Frontend fe{SolverMode::New, &fileResolver, &configResolver, {false}};
 
     fileResolver.source["Module/A"] = R"(
         local a = {1,2,3,4,5}
@@ -1192,7 +1190,7 @@ TEST_CASE("check_without_builtin_next")
 {
     TestFileResolver fileResolver;
     TestConfigResolver configResolver;
-    Frontend frontend(&fileResolver, &configResolver);
+    Frontend frontend{SolverMode::New, &fileResolver, &configResolver};
     fileResolver.source["Module/A"] = "for k,v in 2 do end";
     fileResolver.source["Module/B"] = "return next";
 
@@ -1369,7 +1367,7 @@ TEST_CASE_FIXTURE(FrontendFixture, "clearModules_cleans_up_reverse_dependency_ed
     LUAU_REQUIRE_NO_ERRORS(getFrontend().check("game/Gui/Modules/B"));
 
     // Before clearing: A has B as a dependent
-    CHECK(getFrontend().sourceNodes["game/Gui/Modules/A"]->dependents.count("game/Gui/Modules/B") == 1);
+    CHECK(getFrontend().sourceNodes["game/Gui/Modules/A"]->dependents.contains("game/Gui/Modules/B"));
 
     getFrontend().clearModules({"game/Gui/Modules/B"});
 
@@ -1377,7 +1375,7 @@ TEST_CASE_FIXTURE(FrontendFixture, "clearModules_cleans_up_reverse_dependency_ed
     CHECK(getFrontend().sourceNodes.count("game/Gui/Modules/B") == 0);
 
     // A should no longer list B as a dependent
-    CHECK(getFrontend().sourceNodes["game/Gui/Modules/A"]->dependents.count("game/Gui/Modules/B") == 0);
+    CHECK(!getFrontend().sourceNodes["game/Gui/Modules/A"]->dependents.contains("game/Gui/Modules/B"));
 }
 
 TEST_CASE_FIXTURE(FrontendFixture, "clearModules_nonexistent_module_is_noop")
@@ -1760,7 +1758,7 @@ TEST_CASE_FIXTURE(FrontendFixture, "test_dependents_stored_on_node_as_graph_upda
 
     auto validateMatchesRequireLists = [&](const std::string& message)
     {
-        DenseHashMap2<ModuleName, std::vector<ModuleName>> dependents;
+        DenseHashMap<ModuleName, std::vector<ModuleName>> dependents;
         for (const auto& module : getFrontend().sourceNodes)
         {
             for (const auto& dep : module.second->requireSet)
@@ -1769,9 +1767,9 @@ TEST_CASE_FIXTURE(FrontendFixture, "test_dependents_stored_on_node_as_graph_upda
 
         for (const auto& module : getFrontend().sourceNodes)
         {
-            Set<ModuleName>& dependentsForModule = module.second->dependents;
+            DenseHashSet<ModuleName>& dependentsForModule = module.second->dependents;
             for (const auto& dep : dependents[module.first])
-                CHECK_MESSAGE(1 == dependentsForModule.count(dep), "Mismatch in dependents for " << module.first << ": " << message);
+                CHECK_MESSAGE(dependentsForModule.contains(dep), "Mismatch in dependents for " << module.first << ": " << message);
         }
     };
 
@@ -1779,7 +1777,7 @@ TEST_CASE_FIXTURE(FrontendFixture, "test_dependents_stored_on_node_as_graph_upda
     {
         SourceNode& fromNode = *getFrontend().sourceNodes[from];
         CHECK_MESSAGE(
-            fromNode.dependents.count(to) == int(expected),
+            fromNode.dependents.contains(to) == expected,
             "Expected " << from << " to " << (expected ? std::string() : std::string("not ")) << "have a reverse dependency on " << to
         );
     };
@@ -1930,8 +1928,25 @@ TEST_CASE_FIXTURE(FrontendFixture, "queue_check_cycle_instant")
     auto result = getFrontend().getCheckResult("game/Gui/Modules/B", true);
     REQUIRE(result);
     LUAU_REQUIRE_ERROR_COUNT(2, *result);
-    CHECK(toString(result->errors[0]) == "Cyclic module dependency: game/Gui/Modules/B -> game/Gui/Modules/A");
-    CHECK(toString(result->errors[1]) == "Cyclic module dependency: game/Gui/Modules/A -> game/Gui/Modules/B");
+
+    if (FFlag::LuauCyclicRequireTypeInference)
+    {
+        CHECK(
+            toString(result->errors[0]) ==
+            "Cyclic dependencies are only supported if all modules in the cycle use 'export' syntax. The following modules do not use 'export': "
+            "game/Gui/Modules/B, game/Gui/Modules/A"
+        );
+        CHECK(
+            toString(result->errors[1]) ==
+            "Cyclic dependencies are only supported if all modules in the cycle use 'export' syntax. The following modules do not use 'export': "
+            "game/Gui/Modules/A, game/Gui/Modules/B"
+        );
+    }
+    else
+    {
+        CHECK(toString(result->errors[0]) == "Cyclic module dependency: game/Gui/Modules/B -> game/Gui/Modules/A");
+        CHECK(toString(result->errors[1]) == "Cyclic module dependency: game/Gui/Modules/A -> game/Gui/Modules/B");
+    }
 }
 
 TEST_CASE_FIXTURE(FrontendFixture, "queue_check_cycle_delayed")
@@ -1961,8 +1976,25 @@ TEST_CASE_FIXTURE(FrontendFixture, "queue_check_cycle_delayed")
     auto result = getFrontend().getCheckResult("game/Gui/Modules/B", true);
     REQUIRE(result);
     LUAU_REQUIRE_ERROR_COUNT(2, *result);
-    CHECK(toString(result->errors[0]) == "Cyclic module dependency: game/Gui/Modules/B -> game/Gui/Modules/A");
-    CHECK(toString(result->errors[1]) == "Cyclic module dependency: game/Gui/Modules/A -> game/Gui/Modules/B");
+
+    if (FFlag::LuauCyclicRequireTypeInference)
+    {
+        CHECK(
+            toString(result->errors[0]) ==
+            "Cyclic dependencies are only supported if all modules in the cycle use 'export' syntax. The following modules do not use 'export': "
+            "game/Gui/Modules/B, game/Gui/Modules/A"
+        );
+        CHECK(
+            toString(result->errors[1]) ==
+            "Cyclic dependencies are only supported if all modules in the cycle use 'export' syntax. The following modules do not use 'export': "
+            "game/Gui/Modules/A, game/Gui/Modules/B"
+        );
+    }
+    else
+    {
+        CHECK(toString(result->errors[0]) == "Cyclic module dependency: game/Gui/Modules/B -> game/Gui/Modules/A");
+        CHECK(toString(result->errors[1]) == "Cyclic module dependency: game/Gui/Modules/A -> game/Gui/Modules/B");
+    }
 }
 
 TEST_CASE_FIXTURE(FrontendFixture, "queue_check_propagates_ice")
@@ -2015,11 +2047,6 @@ TEST_CASE_FIXTURE(FrontendFixture, "generic_P_widening_with_cross_module_recursi
 {
     DOES_NOT_PASS_OLD_SOLVER_GUARD();
 
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuauSubtypingMissingPropertiesAsNil, true},
-        {FFlag::LuauBidirectionalInferenceSimplifyTables, true},
-    };
-
     // Module A: exports a recursive type and a component that uses it.
     fileResolver.source["game/Gui/Modules/A"] = R"(
         --!strict
@@ -2046,13 +2073,12 @@ TEST_CASE_FIXTURE(FrontendFixture, "generic_P_widening_with_cross_module_recursi
     )";
 
     CheckResult result = getFrontend().check("game/Gui/Modules/B");
+
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_CASE_FIXTURE(FrontendFixture, "deleted_source_is_evicted_on_recheck")
 {
-    ScopedFastFlag luauFrontendSourceNodeErase{FFlag::LuauFrontendSourceNodeErase, true};
-
     fileResolver.source["game/A"] = R"(
         export type Props = { name: string, value: number, label: string? }
         local function make(p: Props): Props
@@ -2186,6 +2212,154 @@ TEST_CASE_FIXTURE(FrontendFixture, "scc_mixed_export_non_export_not_grouped")
     CheckResult result = getFrontend().check("game/A");
 
     // Mixed SCC (one export, one non-export) is not grouped
+    auto snA = getFrontend().sourceNodes["game/A"];
+    auto snB = getFrontend().sourceNodes["game/B"];
+    REQUIRE(snA);
+    REQUIRE(snB);
+    CHECK(snA->scc.expired());
+    CHECK(snB->scc.expired());
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_export_type_only_module_participates_in_cycle")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        local b = require(game.B)
+        export local a = 1
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+        export type Shape = { x: number, y: number }
+    )";
+
+    CheckResult result = getFrontend().check("game/A");
+
+    // A type-only export module with no return is a new-school module that
+    // participates in the SCC.
+    LUAU_CHECK_NO_ERRORS(result);
+
+    auto snA = getFrontend().sourceNodes["game/A"];
+    auto snB = getFrontend().sourceNodes["game/B"];
+    REQUIRE(snA);
+    REQUIRE(snB);
+    CHECK(!snA->scc.expired());
+    CHECK(!snB->scc.expired());
+    CHECK(snA->scc.lock() == snB->scc.lock());
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_export_type_only_with_return_empty_table_not_grouped")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        local b = require(game.B)
+        export local a = 1
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+        export type Shape = { x: number, y: number }
+        return {}
+    )";
+
+    getFrontend().check("game/A");
+
+    // A type-only export module with an explicit return (even empty table)
+    // is an old-school module and does not participate in the SCC.
+    auto snA = getFrontend().sourceNodes["game/A"];
+    auto snB = getFrontend().sourceNodes["game/B"];
+    REQUIRE(snA);
+    REQUIRE(snB);
+    CHECK(snA->scc.expired());
+    CHECK(snB->scc.expired());
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_export_type_only_with_return_non_empty_table_not_grouped")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        local b = require(game.B)
+        export local a = 1
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+        export type Shape = { x: number, y: number }
+        return { defaultShape = { x = 0, y = 0 } }
+    )";
+
+    getFrontend().check("game/A");
+
+    // A type-only export module returning values does not participate in the SCC.
+    auto snA = getFrontend().sourceNodes["game/A"];
+    auto snB = getFrontend().sourceNodes["game/B"];
+    REQUIRE(snA);
+    REQUIRE(snB);
+    CHECK(snA->scc.expired());
+    CHECK(snB->scc.expired());
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_no_return_no_export_module_participates_in_cycle")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        local b = require(game.B)
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+    )";
+
+    CheckResult result = getFrontend().check("game/A");
+
+    LUAU_CHECK_NO_ERROR(result, ModuleHasCyclicDependency);
+
+    auto snA = getFrontend().sourceNodes["game/A"];
+    auto snB = getFrontend().sourceNodes["game/B"];
+    REQUIRE(snA);
+    REQUIRE(snB);
+    CHECK(!snA->scc.expired());
+    CHECK(!snB->scc.expired());
+    CHECK(snA->scc.lock() == snB->scc.lock());
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_no_return_mixed_with_return_not_grouped")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        local b = require(game.B)
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+        return {b = 2}
+    )";
+
+    getFrontend().check("game/A");
+
     auto snA = getFrontend().sourceNodes["game/A"];
     auto snB = getFrontend().sourceNodes["game/B"];
     REQUIRE(snA);
@@ -2480,40 +2654,6 @@ TEST_CASE_FIXTURE(FrontendFixture, "scc_markdirty_propagates_to_peers")
     CHECK(std::find(markedDirty.begin(), markedDirty.end(), "game/B") != markedDirty.end());
 }
 
-TEST_CASE_FIXTURE(FrontendFixture, "scc_large_cycle_warning")
-{
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuauCyclicRequireTypeInference, true},
-        {FFlag::DebugLuauForceOldSolver, false},
-        {FFlag::LuauExportValueSyntax, true},
-        {FFlag::LuauExportValueTypecheck, true},
-    };
-
-    fileResolver.source["game/A"] = R"(
-        local c = require(game.C)
-        export local a = 1
-    )";
-    fileResolver.source["game/B"] = R"(
-        local a = require(game.A)
-        export local b = 2
-    )";
-    fileResolver.source["game/C"] = R"(
-        local b = require(game.B)
-        export local c = 3
-    )";
-
-    ScopedFastInt sfi{FInt::LuauCyclicSccWarningThreshold, 2};
-    CheckResult result = getFrontend().check("game/A");
-
-    bool foundWarning = false;
-    for (const TypeError& e : result.errors)
-    {
-        if (get<CyclicModuleGraphTooLarge>(e))
-            foundWarning = true;
-    }
-    CHECK(foundWarning);
-}
-
 TEST_CASE_FIXTURE(FrontendFixture, "scc_old_solver_independent")
 {
     ScopedFastFlag forceOld{FFlag::DebugLuauForceOldSolver, true};
@@ -2786,6 +2926,49 @@ TEST_CASE_FIXTURE(FrontendFixture, "scc_queued_cycle_with_non_cyclic_dependent")
     LUAU_CHECK_NO_ERROR(*result, ModuleHasCyclicDependency);
 }
 
+TEST_CASE_FIXTURE(FrontendFixture, "scc_cyclic_dependency_error_only_lists_non_export_modules")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    // A -> B -> C -> A form a cycle; A and B use export, C does not.
+    // The error should only list C as the module that doesn't use export.
+    fileResolver.source["game/A"] = R"(
+        local c = require(game.C)
+        export local a = 1
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+        export local b = 2
+    )";
+    fileResolver.source["game/C"] = R"(
+        local b = require(game.B)
+        return {c = b.b}
+    )";
+
+    getFrontend().queueModuleCheck("game/C");
+    getFrontend().checkQueuedModules();
+
+    auto result = getFrontend().getCheckResult("game/C", true);
+    REQUIRE(result);
+
+    bool foundCyclicError = false;
+    for (const TypeError& e : result->errors)
+    {
+        if (auto* cyc = get<ModuleHasCyclicDependency>(e))
+        {
+            foundCyclicError = true;
+            REQUIRE(cyc->cycle.size() == 1);
+            CHECK(cyc->cycle[0] == "game/C");
+        }
+    }
+    CHECK(foundCyclicError);
+}
+
 TEST_CASE_FIXTURE(FrontendFixture, "scc_queued_recheck_after_dirty")
 {
     ScopedFastFlag sffs[] = {
@@ -2860,6 +3043,55 @@ TEST_CASE_FIXTURE(FrontendFixture, "scc_self_loop")
     CHECK(toString(*aFirst) == "{ read x: number }");
 }
 
+TEST_CASE_FIXTURE(FrontendFixture, "scc_self_loop_then_dependent_module")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        local a = require(game.A)
+        export local x = 1
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+    )";
+
+    getFrontend().check("game/A");
+    getFrontend().check("game/B");
+
+    CHECK(getFrontend().moduleResolver.getModule("game/A"));
+    CHECK(getFrontend().moduleResolver.getModule("game/B"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "scc_self_loop_dependent_module")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+local l0 = require(game.A)
+export local _ = l0
+    )";
+
+    fileResolver.source["game/B"] = R"(
+local l0 = require(game.A)
+    )";
+
+    CheckResult result = getFrontend().check("game/A");
+    result = getFrontend().check("game/B");
+
+    CHECK(getFrontend().moduleResolver.getModule("game/A"));
+    CHECK(getFrontend().moduleResolver.getModule("game/B"));
+}
+
 TEST_CASE_FIXTURE(FrontendFixture, "scc_error_attributed_to_correct_module")
 {
     ScopedFastFlag sffs[] = {
@@ -2904,6 +3136,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "export_cycle_between_check_and_nocheck")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::LuauCyclicRequireTopLevelAccessError, true},
         {FFlag::DebugLuauForceOldSolver, false},
         {FFlag::LuauExportValueSyntax, true},
         {FFlag::LuauExportValueTypecheck, true},
@@ -2924,7 +3157,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "export_cycle_between_check_and_nocheck")
 
     CheckResult result = getFrontend().check("game/Gui/Modules/A");
 
-    LUAU_REQUIRE_NO_ERRORS(result);
+    LUAU_CHECK_ERROR(result, CyclicModuleTopLevelAccess);
 }
 
 // Mimics nocheck_cycle_used_by_checked test, but with export statements instead of return statements.
@@ -2932,6 +3165,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "nocheck_export_cycle_produces_error_type")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::LuauCyclicRequireTopLevelAccessError, true},
         {FFlag::DebugLuauForceOldSolver, false},
         {FFlag::LuauExportValueSyntax, true},
         {FFlag::LuauExportValueTypecheck, true},
@@ -2958,16 +3192,294 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "nocheck_export_cycle_produces_error_type")
     )";
 
     CheckResult result = getFrontend().check("game/Gui/Modules/C");
-    LUAU_REQUIRE_NO_ERRORS(result);
+    LUAU_CHECK_ERROR(result, CyclicModuleTopLevelAccess);
 
     ModulePtr cModule = getFrontend().moduleResolver.getModule("game/Gui/Modules/C");
     std::optional<TypeId> cExports = first(cModule->returnType);
     REQUIRE(bool(cExports));
 
-    // SCC path runs constraint solving before module-level generalization, so the free types in A and B are constrained to be the same type. The
-    // unconstrained free type generalizes to unknown.
     std::string result_str = toString(*cExports);
     CHECK(result_str == "{ a: { read hello: unknown }, b: { read hello: unknown } }");
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_cyclic_peer_sees_exported_value_types")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+        {FFlag::LuauExportAnnotationBinding, true},
+    };
+
+    fileResolver.source["game/C"] = R"(
+        --!strict
+        local d = require(game.D)
+        export type shape = { a: string }
+        export local name: string = "c"
+        export local value: shape = { a = name }
+    )";
+    fileResolver.source["game/D"] = R"(
+        --!strict
+        local c = require(game.C)
+        export local cRef = c
+    )";
+
+    CheckResult result = getFrontend().check("game/D");
+
+    ModulePtr modC = getFrontend().moduleResolver.getModule("game/C");
+    ModulePtr modD = getFrontend().moduleResolver.getModule("game/D");
+    REQUIRE(modC);
+    REQUIRE(modD);
+
+    // Module C's own return type should have the exported values
+    std::optional<TypeId> cFirst = first(modC->returnType);
+    REQUIRE(cFirst);
+    CHECK(toString(*cFirst) == "{ read name: string, read value: shape }");
+
+    // Module D's return type should include cRef whose type is C's exports table
+    std::optional<TypeId> dFirst = first(modD->returnType);
+    REQUIRE(dFirst);
+    // cRef should be the same exports table type, not unknown
+    const TableType* dTable = get<TableType>(follow(*dFirst));
+    REQUIRE(dTable);
+    auto cRefIt = dTable->props.find("cRef");
+    REQUIRE(cRefIt != dTable->props.end());
+    REQUIRE(cRefIt->second.readTy);
+    TypeId cRefType = follow(*cRefIt->second.readTy);
+    // The type of cRef (which is `c` from the cyclic require) should be the exports table, not unknown
+    CHECK(get<TableType>(cRefType) != nullptr);
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_cyclic_peer_exports_from_later_module_not_unknown")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+        {FFlag::LuauExportAnnotationBinding, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        --!strict
+        local B = require(game.B)
+        export local fromA: string | number = 1
+        export local fromB = B.fromB
+    )";
+    fileResolver.source["game/B"] = R"(
+        --!strict
+        local A = require(game.A)
+        export local fromB = 2
+        export local fromA = A.fromA
+    )";
+
+    CheckResult result = getFrontend().check("game/A");
+
+    ModulePtr modA = getFrontend().moduleResolver.getModule("game/A");
+    ModulePtr modB = getFrontend().moduleResolver.getModule("game/B");
+    REQUIRE(modA);
+    REQUIRE(modB);
+
+    // Module A re-exports B.fromB — it should be number, not unknown
+    std::optional<TypeId> aFirst = first(modA->returnType);
+    REQUIRE(aFirst);
+    const TableType* aTable = get<TableType>(follow(*aFirst));
+    REQUIRE(aTable);
+    auto fromBIt = aTable->props.find("fromB");
+    REQUIRE(fromBIt != aTable->props.end());
+    REQUIRE(fromBIt->second.readTy);
+    CHECK(toString(follow(*fromBIt->second.readTy)) == "number");
+
+    // Module B re-exports A.fromA — it should be string | number, not unknown
+    std::optional<TypeId> bFirst = first(modB->returnType);
+    REQUIRE(bFirst);
+    const TableType* bTable = get<TableType>(follow(*bFirst));
+    REQUIRE(bTable);
+    auto fromAIt = bTable->props.find("fromA");
+    REQUIRE(fromAIt != bTable->props.end());
+    REQUIRE(fromAIt->second.readTy);
+    CHECK(toString(follow(*fromAIt->second.readTy)) == "number | string");
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_cyclic_peer_sees_exported_type_bindings")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/C"] = R"(
+        --!strict
+        local d = require(game.D)
+        export type shape = { a: string }
+        export local name: string = "c"
+    )";
+    fileResolver.source["game/D"] = R"(
+        --!strict
+        local c = require(game.C)
+        local x: c.shape = { a = "hello" }
+        export local val = x
+    )";
+
+    CheckResult result = getFrontend().check("game/D");
+
+    ModulePtr modD = getFrontend().moduleResolver.getModule("game/D");
+    REQUIRE(modD);
+
+    // D should be able to use the type alias c.shape from module C
+    std::optional<TypeId> dFirst = first(modD->returnType);
+    REQUIRE(dFirst);
+    const TableType* dTable = get<TableType>(follow(*dFirst));
+    REQUIRE(dTable);
+    auto valIt = dTable->props.find("val");
+    REQUIRE(valIt != dTable->props.end());
+    REQUIRE(valIt->second.readTy);
+    TypeId valType = follow(*valIt->second.readTy);
+    // val should have type shape = { a: string }, not unknown or error
+    const TableType* valTable = get<TableType>(valType);
+    CHECK(valTable != nullptr);
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_top_level_field_access_errors")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::LuauCyclicRequireTopLevelAccessError, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        local b = require(game.B)
+        export local a_val = b.b_val
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+        export local b_val = a.a_val
+    )";
+
+    CheckResult result = getFrontend().check("game/A");
+    LUAU_CHECK_ERROR(result, CyclicModuleTopLevelAccess);
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_deferred_field_access_ok")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::LuauCyclicRequireTopLevelAccessError, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+        {FFlag::LuauExportAnnotationBinding, true}
+    };
+
+    fileResolver.source["game/A"] = R"(
+        local b = require(game.B)
+        export local a_val = 1
+        export function getB(): number
+            return b.b_val
+        end
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+        export function getA(): number
+            return a.a_val
+        end
+        export local b_val = 42
+    )";
+
+    CheckResult result = getFrontend().check("game/A");
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_non_peer_require_ok")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::LuauCyclicRequireTopLevelAccessError, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+        {FFlag::LuauExportAnnotationBinding, true}
+    };
+
+    fileResolver.source["game/A"] = R"(
+        local b = require(game.B)
+        export local a_val = 1
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+        export local b_val = 2
+    )";
+    fileResolver.source["game/C"] = R"(
+        local a = require(game.A)
+        export local c_val = a.a_val
+    )";
+
+    CheckResult result = getFrontend().check("game/C");
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_three_module_top_level_errors")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::LuauCyclicRequireTopLevelAccessError, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        local c = require(game.C)
+        export local a_val = c.c_val
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+        export local b_val = 2
+    )";
+    fileResolver.source["game/C"] = R"(
+        local b = require(game.B)
+        export local c_val = 3
+    )";
+
+    CheckResult result = getFrontend().check("game/A");
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+
+    auto* err0 = get<CyclicModuleTopLevelAccess>(result.errors[0]);
+    REQUIRE_MESSAGE(err0, "Should have been a CyclicModuleTopLevelAccess: " << toString(result.errors[0]));
+    CHECK(err0->cyclicModuleName == "game/C");
+    CHECK(err0->localName == "c");
+    CHECK(err0->propName == "c_val");
+}
+
+TEST_CASE_FIXTURE(FrontendFixture, "scc_top_level_access_on_function_call")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauCyclicRequireTypeInference, true},
+        {FFlag::LuauCyclicRequireTopLevelAccessError, true},
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        local B = require(game.B)
+        function B.foobar()
+        end
+        export local a_val = 1
+    )";
+    fileResolver.source["game/B"] = R"(
+        local a = require(game.A)
+        export local b_val = 2
+    )";
+
+    CheckResult result = getFrontend().check("game/A");
+    LUAU_CHECK_ERROR(result, CyclicModuleTopLevelAccess);
 }
 
 TEST_SUITE_END();

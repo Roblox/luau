@@ -7,6 +7,8 @@
 
 #include <optional>
 
+LUAU_FASTFLAG(LuauCodegenCmpAnySideEffecting)
+
 namespace Luau
 {
 namespace CodeGen
@@ -64,6 +66,7 @@ inline bool isNonTerminatingJump(IrCmd cmd)
     case IrCmd::CHECK_READONLY:
     case IrCmd::CHECK_NO_METATABLE:
     case IrCmd::CHECK_SAFE_ENV:
+    case IrCmd::CHECK_YIELDABLE:
     case IrCmd::CHECK_ARRAY_SIZE:
     case IrCmd::CHECK_SLOT_MATCH:
     case IrCmd::CHECK_NODE_NO_NEXT:
@@ -105,6 +108,8 @@ inline bool canInvalidateSafeEnv(IrCmd cmd)
     case IrCmd::FALLBACK_SETTABLEKS:
     case IrCmd::FALLBACK_NAMECALL:
     case IrCmd::FALLBACK_FORGPREP:
+    case IrCmd::INVOKE_FASTPCALL:
+    case IrCmd::INVOKE_NAMECALL:
         return true;
     default:
         break;
@@ -122,6 +127,9 @@ inline bool isPseudo(IrCmd cmd)
 inline bool hasSideEffects(IrCmd cmd)
 {
     if (cmd == IrCmd::INVOKE_FASTCALL)
+        return true;
+
+    if (FFlag::LuauCodegenCmpAnySideEffecting && cmd == IrCmd::CMP_ANY)
         return true;
 
     if (isPseudo(cmd))
@@ -205,6 +213,12 @@ bool isCustomUserdataBytecodeType(uint8_t ty);
 
 // Check that 'ty' is 'expected' or 'any'
 bool isExpectedOrUnknownBytecodeType(uint8_t ty, LuauBytecodeType expected);
+
+// Tag recorded at runtime on the register at the bytecode instruction
+LuauBytecodeType getTagFeedback(const IrFunction& function, int pcpos, int reg);
+
+// Userdata recorded at runtime on the register at the bytecode instruction
+std::optional<BytecodeUserdataFeedback> getUserdataFeedback(const IrFunction& function, int pcpos, int reg);
 
 HostMetamethod tmToHostMetamethod(int tm);
 

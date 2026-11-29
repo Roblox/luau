@@ -12,6 +12,10 @@
 #include "Luau/TypePack.h"
 
 #include <algorithm>
+#include <optional>
+
+LUAU_FASTFLAG(LuauTraverseScopeToFunction)
+LUAU_FASTFLAGVARIABLE(LuauDoNotCrashOnRecursiveSetType)
 
 namespace Luau
 {
@@ -21,24 +25,74 @@ bool inConditional(const TypeContext& context)
     return context == TypeContext::Condition;
 }
 
+namespace
+{
+
+struct OccursCheck : IterativeTypeVisitor
+{
+    TypeId needle;
+    bool found = false;
+
+    explicit OccursCheck(TypeId needle)
+        : IterativeTypeVisitor("OccursCheck", /* skipBoundTypes */ true)
+        , needle(needle)
+    {
+        LUAU_ASSERT((is<BlockedType, PendingExpansionType>(needle)));
+    }
+
+    bool visit(TypeId ty) override
+    {
+        found |= ty == needle;
+        return false;
+    }
+
+    bool visit(TypeId, const UnionType&) override
+    {
+        return true;
+    }
+
+    bool visit(TypeId, const IntersectionType&) override
+    {
+        return true;
+    }
+};
+
+} // namespace
+
 bool occursCheck(TypeId needle, TypeId haystack)
 {
-    LUAU_ASSERT(get<BlockedType>(needle) || get<PendingExpansionType>(needle));
-    haystack = follow(haystack);
-
-    auto checkHaystack = [needle](TypeId haystack)
+    if (FFlag::LuauDoNotCrashOnRecursiveSetType)
     {
-        return occursCheck(needle, haystack);
-    };
+        OccursCheck oc{needle};
+        oc.run(haystack);
+        return oc.found;
+    }
+    else
+    {
+        LUAU_ASSERT(get<BlockedType>(needle) || get<PendingExpansionType>(needle));
+        haystack = follow(haystack);
 
-    if (needle == haystack)
-        return true;
-    else if (auto ut = get<UnionType>(haystack))
-        return std::any_of(begin(ut), end(ut), checkHaystack);
-    else if (auto it = get<IntersectionType>(haystack))
-        return std::any_of(begin(it), end(it), checkHaystack);
+        if (needle == haystack)
+            return true;
+        else if (auto ut = get<UnionType>(haystack))
+        {
+            for (TypeId option : ut)
+            {
+                if (occursCheck(needle, option))
+                    return true;
+            }
+        }
+        else if (auto it = get<IntersectionType>(haystack))
+        {
+            for (TypeId part : it)
+            {
+                if (occursCheck(needle, part))
+                    return true;
+            }
+        }
 
-    return false;
+        return false;
+    }
 }
 
 std::optional<TypeId> findMetatableEntry(
@@ -277,7 +331,14 @@ TypePack extendTypePack(TypeArena& arena, NotNull<BuiltinTypes> builtinTypes, Ty
                 result.head.push_back(newPack.head.back());
             }
 
-            asMutable(pack)->ty.emplace<TypePack>(std::move(newPack));
+            if (FFlag::LuauTraverseScopeToFunction)
+            {
+                emplaceTypePack<BoundTypePack>(asMutable(pack), arena.addTypePack(std::move(newPack)));
+            }
+            else
+            {
+                asMutable(pack)->ty.emplace<TypePack>(std::move(newPack));
+            }
 
             return result;
         }
@@ -468,7 +529,7 @@ bool isLiteral(const AstExpr* expr)
 class BlockedTypeInLiteralVisitor : public AstVisitor
 {
 public:
-    explicit BlockedTypeInLiteralVisitor(NotNull<DenseHashMap2<const AstExpr*, TypeId>> astTypes, NotNull<std::vector<TypeId>> toBlock)
+    explicit BlockedTypeInLiteralVisitor(NotNull<DenseHashMap<const AstExpr*, TypeId>> astTypes, NotNull<std::vector<TypeId>> toBlock)
         : astTypes_{astTypes}
         , toBlock_{toBlock}
     {
@@ -489,11 +550,11 @@ public:
     }
 
 private:
-    NotNull<DenseHashMap2<const AstExpr*, TypeId>> astTypes_;
+    NotNull<DenseHashMap<const AstExpr*, TypeId>> astTypes_;
     NotNull<std::vector<TypeId>> toBlock_;
 };
 
-std::vector<TypeId> findBlockedArgTypesIn_DEPRECATED(AstExprCall* expr, NotNull<DenseHashMap2<const AstExpr*, TypeId>> astTypes)
+std::vector<TypeId> findBlockedArgTypesIn_DEPRECATED(AstExprCall* expr, NotNull<DenseHashMap<const AstExpr*, TypeId>> astTypes)
 {
     std::vector<TypeId> toBlock;
     BlockedTypeInLiteralVisitor v{astTypes, NotNull{&toBlock}};
@@ -948,9 +1009,9 @@ TypeId addUnion(NotNull<TypeArena> arena, NotNull<BuiltinTypes> builtinTypes, st
 
 struct ContainsGenerics : public IterativeTypeVisitor
 {
-    NotNull<DenseHashSet2<const void*>> generics;
+    NotNull<DenseHashSet<const void*>> generics;
 
-    explicit ContainsGenerics(NotNull<DenseHashSet2<const void*>> generics)
+    explicit ContainsGenerics(NotNull<DenseHashSet<const void*>> generics)
         : IterativeTypeVisitor("ContainsGenerics", /* skipBoundTypes */ true)
         , generics{generics}
     {
@@ -981,14 +1042,14 @@ struct ContainsGenerics : public IterativeTypeVisitor
     }
 };
 
-bool containsGeneric(TypeId ty, NotNull<DenseHashSet2<const void*>> generics)
+bool containsGeneric(TypeId ty, NotNull<DenseHashSet<const void*>> generics)
 {
     ContainsGenerics cg{generics};
     cg.run(ty);
     return cg.found;
 }
 
-bool containsGeneric(TypePackId ty, NotNull<DenseHashSet2<const void*>> generics)
+bool containsGeneric(TypePackId ty, NotNull<DenseHashSet<const void*>> generics)
 {
     ContainsGenerics cg{generics};
     cg.run(ty);
@@ -1005,7 +1066,7 @@ bool isBlocked(TypeId ty)
     return is<BlockedType, PendingExpansionType>(ty);
 }
 
-std::optional<TypePackId> getApproximateReturnTypeForFunctionCall(TypeId ty, DenseHashSet2<TypeId>& seen)
+std::optional<TypePackId> getApproximateReturnTypeForFunctionCall(TypeId ty, DenseHashSet<TypeId>& seen)
 {
     ty = follow(ty);
     if (seen.contains(ty))
@@ -1024,7 +1085,7 @@ std::optional<TypePackId> getApproximateReturnTypeForFunctionCall(TypeId ty, Den
 
 std::optional<TypePackId> getApproximateReturnTypeForFunctionCall(TypeId ty)
 {
-    DenseHashSet2<TypeId> seen;
+    DenseHashSet<TypeId> seen;
     return getApproximateReturnTypeForFunctionCall(ty, seen);
 }
 
@@ -1053,6 +1114,16 @@ OccursCheckResult occursCheck(TypePackId needle, TypePackId haystack)
     }
 
     return OccursCheckResult::Pass;
+}
+
+std::optional<Name> propInInheritanceChain(const ExternType* cls, const std::string& prop)
+{
+    for (; cls; cls = get<ExternType>(follow(cls->parent)))
+    {
+        if (cls->props.count(prop) != 0)
+            return cls->name;
+    }
+    return std::nullopt;
 }
 
 

@@ -13,6 +13,7 @@
 
 LUAU_FASTFLAGVARIABLE(DebugCodegenChaosA64)
 LUAU_FASTFLAGVARIABLE(DebugCodegenLimitRegs)
+LUAU_FASTFLAGVARIABLE(LuauCodegenA64ReloadLargeConstOffset)
 
 namespace Luau
 {
@@ -67,6 +68,7 @@ static int getReloadOffset(IrValueKind kind)
     case IrValueKind::Unknown:
     case IrValueKind::None:
     case IrValueKind::Float:
+    case IrValueKind::Int64:
     case IrValueKind::Count:
         CODEGEN_ASSERT(!"Invalid operand restore value kind");
         break;
@@ -74,8 +76,6 @@ static int getReloadOffset(IrValueKind kind)
         return offsetof(TValue, tt);
     case IrValueKind::Int:
         return offsetof(TValue, value);
-    case IrValueKind::Int64:
-        return offsetof(TValue, value.l);
     case IrValueKind::Pointer:
         return offsetof(TValue, value.gc);
     case IrValueKind::Double:
@@ -100,6 +100,21 @@ static AddressA64 getReloadAddress(ValueRestoreLocation location)
         return mem(rConstants, vmConstOp(op) * sizeof(TValue) + getReloadOffset(location.kind));
 
     return AddressA64(xzr); // dummy
+}
+
+static void emitAddOffset(AssemblyBuilderA64& build, RegisterA64 dst, RegisterA64 src, size_t offset)
+{
+    CODEGEN_ASSERT(dst != src);
+
+    if (offset <= AssemblyBuilderA64::kMaxImmediate)
+    {
+        build.add(dst, src, uint16_t(offset));
+    }
+    else
+    {
+        build.mov(dst, int(offset));
+        build.add(dst, dst, src);
+    }
 }
 
 IrRegAllocA64::IrRegAllocA64(
@@ -159,7 +174,7 @@ RegisterA64 IrRegAllocA64::allocReg(KindA64 kind, uint32_t index)
         // Try to find and spill a register that is not used in the current instruction and has the furthest next use
         if (uint32_t furthestUseTarget = findInstructionWithFurthestNextUse(set); furthestUseTarget != kInvalidInstIdx)
         {
-            spill(set, index, furthestUseTarget);
+            spill(set, index, furthestUseTarget, /* keepLazyLocations */ false);
             CODEGEN_ASSERT(set.free != 0);
         }
         else
@@ -191,7 +206,7 @@ RegisterA64 IrRegAllocA64::allocTemp(KindA64 kind)
         // Try to find and spill a register that is not used in the current instruction and has the furthest next use
         if (uint32_t furthestUseTarget = findInstructionWithFurthestNextUse(set); furthestUseTarget != kInvalidInstIdx)
         {
-            spill(set, currInstIdx, furthestUseTarget);
+            spill(set, currInstIdx, furthestUseTarget, /* keepLazyLocations */ false);
             CODEGEN_ASSERT(set.free != 0);
         }
         else
@@ -417,7 +432,7 @@ void IrRegAllocA64::setupExitSyncEntry(uint32_t blockIdx)
     }
 }
 
-size_t IrRegAllocA64::spill(uint32_t index, std::initializer_list<RegisterA64> live)
+size_t IrRegAllocA64::spill(uint32_t index, std::initializer_list<RegisterA64> live, bool keepLazyLocations)
 {
     static const KindA64 sets[] = {KindA64::x, KindA64::q};
 
@@ -463,7 +478,7 @@ size_t IrRegAllocA64::spill(uint32_t index, std::initializer_list<RegisterA64> l
             CODEGEN_ASSERT(targetInstIdx != kInvalidInstIdx);
             CODEGEN_ASSERT(function.instructions[targetInstIdx].regA64.index == reg);
 
-            spill(set, index, targetInstIdx);
+            spill(set, index, targetInstIdx, keepLazyLocations);
 
             regs &= ~(1u << reg);
         }
@@ -550,11 +565,26 @@ void IrRegAllocA64::restore(const IrRegAllocA64::Spill& s, RegisterA64 reg)
     {
         CODEGEN_ASSERT(!inst.spilled && inst.needsReload);
 
-        // When restoring the value, we allow cross-block restore because we have commited to the target location at spill time
+        // When restoring the value, we allow cross-block restore because we have committed to the target location at spill time
         ValueRestoreLocation restoreLocation = function.findRestoreLocation(inst, /*limitToCurrentBlock*/ false);
 
         AddressA64 addr = getReloadAddress(restoreLocation);
-        CODEGEN_ASSERT(addr.base != xzr);
+
+        CODEGEN_ASSERT(FFlag::LuauCodegenA64ReloadLargeConstOffset || addr.base != xzr);
+
+        RegisterA64 addrTemp = noreg;
+
+        if (FFlag::LuauCodegenA64ReloadLargeConstOffset)
+        {
+            if (addr.base == xzr)
+            {
+                CODEGEN_ASSERT(restoreLocation.op.kind == IrOpKind::VmConst);
+
+                addrTemp = allocTemp(KindA64::x);
+                emitAddOffset(build, addrTemp, rConstants, vmConstOp(restoreLocation.op) * sizeof(TValue) + getReloadOffset(restoreLocation.kind));
+                addr = addrTemp;
+            }
+        }
 
         IrValueKind spillValueKind = getCmdValueKind(inst.cmd);
 
@@ -579,6 +609,9 @@ void IrRegAllocA64::restore(const IrRegAllocA64::Spill& s, RegisterA64 reg)
             build.ldr(reg, addr);
         }
 
+        if (FFlag::LuauCodegenA64ReloadLargeConstOffset && addrTemp != noreg)
+            freeTemp(addrTemp);
+
         if (logger && logger->options.includeRegSpills)
         {
             const char* conv = getConversionCmdSuffix(restoreLocation.conversionCmd);
@@ -596,7 +629,7 @@ void IrRegAllocA64::restore(const IrRegAllocA64::Spill& s, RegisterA64 reg)
     inst.regA64 = reg;
 }
 
-void IrRegAllocA64::spill(Set& set, uint32_t index, uint32_t targetInstIdx)
+void IrRegAllocA64::spill(Set& set, uint32_t index, uint32_t targetInstIdx, bool keepLazyLocations)
 {
     IrInst& def = function.instructions[targetInstIdx];
     int reg = def.regA64.index;
@@ -628,7 +661,8 @@ void IrRegAllocA64::spill(Set& set, uint32_t index, uint32_t targetInstIdx)
             if (loc.kind != IrValueKind::Tvalue)
                 build.str(wzr, mem(rBase, storeReg * sizeof(TValue) + offsetof(TValue, tt)));
 
-            function.materializeRestoreLocation(targetInstIdx);
+            if (!keepLazyLocations)
+                function.materializeRestoreLocation(targetInstIdx);
         }
 
         // when checking if value has a restore operation to spill it, we only allow it in the same block

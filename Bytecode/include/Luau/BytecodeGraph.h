@@ -3,7 +3,7 @@
 
 #include "Luau/Bytecode.h"
 #include "Luau/BytecodeBuilder.h"
-#include "Luau/DenseHash2.h"
+#include "Luau/DenseHash.h"
 #include "Luau/SmallVector.h"
 
 #include <algorithm>
@@ -144,7 +144,6 @@ enum class BcVmConstKind : uint8_t
     Import,
     Table,
     Closure,
-    Integer,
     ClassShape
 };
 
@@ -162,7 +161,6 @@ struct BcVmConst
         uint32_t valueImport;
         uint32_t valueTable;
         uint32_t valueClosure;
-        int64_t valueInteger;
         uint32_t valueClassShape;
     };
 
@@ -207,9 +205,6 @@ struct BcVmConst
 
         case BcVmConstKind::Closure:
             return valueClosure == rhs.valueClosure;
-
-        case BcVmConstKind::Integer:
-            return valueInteger == rhs.valueInteger;
 
         case BcVmConstKind::ClassShape:
             return valueClassShape == rhs.valueClassShape;
@@ -361,6 +356,56 @@ struct BcProj
     uint32_t index;
 };
 
+enum class BcCondition : uint8_t
+{
+    Equal,
+    LessEqual,
+    Less,
+    NotEqual,
+    NotLessEqual,
+    NotLess,
+};
+
+inline BcCondition opcodeToCondition(LuauOpcode op)
+{
+    switch (op)
+    {
+    case LOP_JUMPIFEQ:
+        return BcCondition::Equal;
+    case LOP_JUMPIFLE:
+        return BcCondition::LessEqual;
+    case LOP_JUMPIFLT:
+        return BcCondition::Less;
+    case LOP_JUMPIFNOTEQ:
+        return BcCondition::NotEqual;
+    case LOP_JUMPIFNOTLE:
+        return BcCondition::NotLessEqual;
+    case LOP_JUMPIFNOTLT:
+        return BcCondition::NotLess;
+    default:
+        LUAU_ASSERT(!"cannot map this opcode to condition");
+        return BcCondition::Equal;
+    }
+}
+
+struct BcFeedbackSlot
+{
+    LuauFeedbackType kind;
+
+    union
+    {
+        struct
+        {
+            uint32_t inst;
+        } callTarget;
+
+        struct
+        {
+            uint32_t shape;
+        } construct;
+    };
+};
+
 struct TypedLocal
 {
     LuauBytecodeType type;
@@ -399,11 +444,11 @@ struct BcRef
 template<typename VmConst>
 struct BcFunction
 {
-    uint8_t maxstacksize;
-    uint8_t numparams;
-    uint8_t nups;
-    bool is_vararg;
-    uint8_t flags;
+    uint8_t maxstacksize = 0;
+    uint8_t numparams = 0;
+    uint8_t nups = 0;
+    bool is_vararg = false;
+    uint8_t flags = 0;
 
     std::vector<BcBlock> blocks;
     std::vector<BcInst> instructions;
@@ -413,6 +458,7 @@ struct BcFunction
     std::vector<BcProj> projections;
     std::vector<BytecodeBuilder::TableShape> tableShapes;
     std::vector<BytecodeBuilder::ClassShape> classShapes;
+    std::vector<BcFeedbackSlot> feedbackSlots;
 
     BcOp entryBlock;
     BcOp exitBlock;
@@ -423,7 +469,7 @@ struct BcFunction
     std::vector<uint32_t> protos;
 
     std::string debugname;
-    uint32_t linedefined;
+    uint32_t linedefined = ~0u;
     std::vector<std::string_view> upvalueNames;
     std::vector<DebugLocal> locals;
 
@@ -435,16 +481,52 @@ struct BcFunction
         return BcOp{BcOpKind::Block, static_cast<uint32_t>(blocks.size() - 1)};
     }
 
+    void addEdge(BcOp from, BcOp to, BcBlockEdgeKind kind)
+    {
+        blockOp(from).successors.push_back({kind, to});
+        blockOp(to).predecessors.push_back({kind, from});
+    }
+
     BcOp addInst()
     {
         instructions.emplace_back(BcInst{});
         return BcOp{BcOpKind::Inst, static_cast<uint32_t>(instructions.size() - 1)};
     }
 
+    BcOp addInst(LuauOpcode op, BcOp block, std::initializer_list<BcOp> operands = {}, Reg outReg = kInvalidReg)
+    {
+        BcOp instOp = addInst();
+        BcRef<BcInst> inst = this->inst(instOp);
+        inst->op = op;
+        inst->block = block;
+        blockOp(block).appendInstruction(instOp);
+
+        for (BcOp operand : operands)
+            addUse(inst, operand);
+
+        if (outReg != kInvalidReg)
+            regs[instOp] = outReg;
+
+        return instOp;
+    }
+
     BcOp addPhi()
     {
         phis.emplace_back(BcPhi{});
         return BcOp{BcOpKind::Phi, static_cast<uint32_t>(phis.size() - 1)};
+    }
+
+    BcOp addPhi(BcOp block, std::initializer_list<BcOp> operands, Reg reg)
+    {
+        BcOp phiOp = addPhi();
+        BcRef<BcPhi> phi = this->phi(phiOp);
+        blockOp(block).phis.push_back(phiOp);
+        regs[phiOp] = reg;
+
+        for (BcOp operand : operands)
+            addUse(phi, operand);
+
+        return phiOp;
     }
 
     BcOp addProj(BcOp op, uint32_t index)
@@ -525,10 +607,34 @@ struct BcFunction
         return BcOp{BcOpKind::Imm, static_cast<uint32_t>(immediates.size() - 1)};
     }
 
+    BcOp addImmBool(bool value)
+    {
+        BcImm imm{BcImmKind::Boolean};
+        imm.valueBoolean = value;
+        return addImm(imm);
+    }
+
+    BcOp addImmInt(int32_t value)
+    {
+        BcImm imm{BcImmKind::Int};
+        imm.valueInt = value;
+        return addImm(imm);
+    }
+
     BcOp addConst(const VmConst& value)
     {
         constants.emplace_back(value);
         return BcOp{BcOpKind::VmConst, static_cast<uint32_t>(constants.size() - 1)};
+    }
+
+    BcOp addVmReg(Reg reg)
+    {
+        return BcOp{BcOpKind::VmReg, reg};
+    }
+
+    BcOp addVmUpvalue(uint32_t upvalue)
+    {
+        return BcOp{BcOpKind::VmUpvalue, upvalue};
     }
 
     BcRef<BcBlock> block(BcOp op)
@@ -613,6 +719,11 @@ struct BcFunction
     void eraseOp(BcOp op)
     {
         BcRef<BcInst> instRef = inst(op);
+
+        for (BcOp usedOp : instRef->ops)
+            eraseUse(op, usedOp);
+        instRef->ops.clear();
+
         BcRef<BcBlock> blockRef = block(instRef->block);
         blockRef->ops.erase(std::remove(blockRef->ops.begin(), blockRef->ops.end(), op), blockRef->ops.end());
     }
@@ -632,6 +743,14 @@ struct BcFunction
 };
 
 using CompTimeBcFunction = BcFunction<BcVmConst>;
+
+inline BcOp addVmConstNumber(CompTimeBcFunction& func, double value)
+{
+    BcVmConst constant;
+    constant.kind = BcVmConstKind::Number;
+    constant.valueNumber = value;
+    return func.addConst(constant);
+}
 
 std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std::vector<std::string_view>& strings);
 std::string toFunctionBytecode(CompTimeBcFunction& fn);

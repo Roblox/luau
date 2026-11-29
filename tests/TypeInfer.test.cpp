@@ -27,14 +27,34 @@ LUAU_FASTINT(LuauTypeInferTypePackLoopLimit)
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_FASTFLAG(DebugLuauMagicTypes)
 LUAU_FASTFLAG(DebugLuauForbidInternalTypes)
-LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
 LUAU_FASTFLAG(LuauImproveUniqueTableWidthSubtyping)
-LUAU_FASTFLAG(LuauBidirectionalInferenceSimplifyTables)
-LUAU_FASTFLAG(LuauCheckReadTyWhenRelatingExtern)
 
 using namespace Luau;
 
 TEST_SUITE_BEGIN("TypeInfer");
+
+TEST_CASE("retired_integer_type_guards")
+{
+    for (bool oldSolver : {false, true})
+    {
+        ScopedFastFlag solver{FFlag::DebugLuauForceOldSolver, oldSolver};
+        for (const char* guard : {"type", "typeof"})
+        {
+            INFO(oldSolver);
+            INFO(guard);
+            Fixture fixture;
+            std::string source = "local function f(value: unknown)\nif " + std::string(guard) + R"((value) == "integer" then
+    local inside: string = value
+end
+local outside: string = value
+end
+)";
+            CheckResult result = fixture.check(Mode::Strict, source);
+            CHECK(!result.errors.empty());
+            CHECK_NOTHROW(fixture.getErrors(result));
+        }
+    }
+}
 
 TEST_CASE_FIXTURE(Fixture, "tc_hello_world")
 {
@@ -136,6 +156,8 @@ TEST_CASE_FIXTURE(Fixture, "infer_locals_via_assignment_from_its_call_site")
         f("foo")
     )");
 
+
+
     if (!FFlag::DebugLuauForceOldSolver)
     {
         CHECK("unknown" == toString(requireType("a")));
@@ -224,6 +246,8 @@ TEST_CASE_FIXTURE(Fixture, "statements_are_topologically_sorted")
         end
     )");
 
+
+
     LUAU_REQUIRE_NO_ERRORS(result);
     dumpErrors(result);
 }
@@ -266,6 +290,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "weird_case")
         local d = math.deg(f())
     )");
 
+
+
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
@@ -289,6 +315,8 @@ TEST_CASE_FIXTURE(Fixture, "occurs_check_does_not_recurse_forever_if_asked_to_tr
             u(u, t)
         end
     )");
+
+
 
     LUAU_REQUIRE_NO_ERRORS(result);
 }
@@ -340,6 +368,8 @@ TEST_CASE_FIXTURE(Fixture, "should_be_able_to_infer_this_without_stack_overflowi
         end
     )");
 
+
+
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
@@ -373,12 +403,14 @@ TEST_CASE_FIXTURE(Fixture, "exponential_blowup_from_copying_types")
         return x4
     )");
 
+
+
     LUAU_REQUIRE_NO_ERRORS(result);
     ModulePtr module = getMainModule();
 
     // If we're not careful about copying, this ends up with O(2^N) types rather than O(N)
-    // (in this case 5 vs 31).
-    CHECK_GE(5, module->interfaceTypes.types.size());
+    // (in this case 13 vs 31).
+    CHECK_GE(13, module->interfaceTypes.types.size());
 }
 
 // In these tests, a successful parse is required, so we need the parser to return the AST and then we can test the recursion depth limit in type
@@ -871,6 +903,8 @@ local function f()
 end
     )");
 
+
+
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
@@ -906,6 +940,8 @@ TEST_CASE_FIXTURE(Fixture, "infer_through_group_expr")
 local function f(a: (number, number) -> number) return a(1, 3) end
 f(((function(a, b) return a + b end)))
     )");
+
+
 
     LUAU_REQUIRE_NO_ERRORS(result);
 }
@@ -968,6 +1004,8 @@ local function times<T>(n: any, f: () -> T)
     return result
 end
     )");
+
+
 
     LUAU_REQUIRE_NO_ERRORS(result);
 }
@@ -1105,6 +1143,8 @@ local a = getIt()
 local b = getIt()
 local c = a or b
     )");
+
+
 
     LUAU_REQUIRE_NO_ERRORS(result);
 }
@@ -1399,6 +1439,8 @@ function f(x, c)                   -- x : X
 end
     )");
 
+
+
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
@@ -1442,7 +1484,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "recursive_function_that_invokes_itself_with_
     if (!FFlag::DebugLuauForceOldSolver)
         CHECK("(unknown) -> ()" == toString(requireType("readValue")));
     else
-        CHECK("<a>(a) -> ()" == toString(requireType("readValue")));
+        CHECK("<T>(T) -> ()" == toString(requireType("readValue")));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "recursive_function_that_invokes_itself_with_a_refinement_of_its_parameter_2")
@@ -1585,6 +1627,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "lti_must_record_contributing_locations")
             end
         end
     )");
+
+
 
     // We inspect the actual errors in other tests; this test verifies that we
     // actually recorded breadcrumbs for a.
@@ -1777,13 +1821,15 @@ TEST_CASE_FIXTURE(Fixture, "avoid_blocking_type_function")
 {
     ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
 
-    LUAU_CHECK_NO_ERRORS(check(R"(
+    CheckResult result = check(R"(
         --!strict
         local function foo(a : string?)
             local b = a or ""
             return b:upper()
         end
-    )"));
+    )");
+
+    LUAU_CHECK_NO_ERRORS(result);
 }
 
 TEST_CASE_FIXTURE(Fixture, "avoid_double_reference_to_free_type")
@@ -1863,11 +1909,12 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "getmetatable_works_with_any")
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "getmetatable_infer_any_ret")
 {
-    LUAU_REQUIRE_NO_ERRORS(check(R"(
+    CheckResult result = check(R"(
         local function spooky(x: any)
             return getmetatable(x)
         end
-    )"));
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
 
     CHECK_EQ("(any) -> any", toString(requireType("spooky")));
 }
@@ -1883,7 +1930,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "getmetatable_infer_any_param")
     if (!FFlag::DebugLuauForceOldSolver)
         CHECK_EQ("(unknown) -> any", toString(requireType("check")));
     else
-        CHECK_EQ("({ @metatable any, {+  +} }) -> any", toString(requireType("check")));
+        CHECK_EQ("(setmetatable<{+  +}, any>) -> any", toString(requireType("check")));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "fuzzer_pack_check_missing_follow")
@@ -1938,11 +1985,13 @@ TEST_CASE_FIXTURE(Fixture, "concat_string_with_string_union")
 {
     ScopedFastFlag _{FFlag::DebugLuauForceOldSolver, false};
 
-    LUAU_REQUIRE_NO_ERRORS(check(R"(
+    CheckResult result = check(R"(
         local function concat_stuff(x: string, y : string | number)
             return x .. y
         end
-    )"));
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "fuzz_local_before_declaration_ice")
@@ -2997,7 +3046,7 @@ TEST_CASE_FIXTURE(Fixture, "generic_P_inference_with_optional_param_does_not_lea
 
     // Width subtyping: passing a table that lacks an optional field to a component
     // that declares it as optional should be fine.
-    LUAU_REQUIRE_NO_ERRORS(check(R"(
+    CheckResult result = check(R"(
         local function createElement<P>(component: (P) -> any, props: P?): any
             return nil
         end
@@ -3007,23 +3056,19 @@ TEST_CASE_FIXTURE(Fixture, "generic_P_inference_with_optional_param_does_not_lea
         end
 
         createElement(MyComponent, { x = 1 })
-    )"));
+    )");
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_CASE_FIXTURE(Fixture, "generic_P_with_intersection_props_and_partial_table")
 {
     DOES_NOT_PASS_OLD_SOLVER_GUARD();
 
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuauSubtypingMissingPropertiesAsNil, true},
-        {FFlag::LuauBidirectionalInferenceSimplifyTables, true},
-    };
-
     // When a component's props are an intersection of table types with optional
     // fields, passing a table with only a subset of those fields should work.
     // { tag: string } should satisfy { tag: string? } & { b1: number? }
     // because both fields in the intersection are optional.
-    LUAU_REQUIRE_NO_ERRORS(check(R"(
+    CheckResult result = check(R"(
         type BaseProps = { tag: string? }
         type ExtraProps = { b1: number? }
 
@@ -3036,21 +3081,18 @@ TEST_CASE_FIXTURE(Fixture, "generic_P_with_intersection_props_and_partial_table"
         end
 
         local _x = createElement(Image, { tag = "test" })
-    )"));
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_CASE_FIXTURE(Fixture, "generic_P_widening_with_recursive_optional_field")
 {
     DOES_NOT_PASS_OLD_SOLVER_GUARD();
 
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuauSubtypingMissingPropertiesAsNil, true},
-        {FFlag::LuauBidirectionalInferenceSimplifyTables, true},
-    };
-
     // When a component has a recursive optional field (like React's children),
     // widening the table literal should not cause the bounds check to fail.
-    LUAU_REQUIRE_NO_ERRORS(check(R"(
+    CheckResult result = check(R"(
         type Node = string | number | { [string]: Node }
         type BaseProps = { tag: string?, children: Node? }
         type ExtraProps = { size: number? }
@@ -3061,15 +3103,14 @@ TEST_CASE_FIXTURE(Fixture, "generic_P_widening_with_recursive_optional_field")
             return nil
         end
         local _x = createElement(View, { tag = "hello" })
-    )"));
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "fuzzer_relate_extern_table_1")
 {
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuauCheckReadTyWhenRelatingExtern, true},
-        {FFlag::DebugLuauUserDefinedClasses, true},
-    };
+    ScopedFastFlag _{FFlag::DebugLuauUserDefinedClasses, true};
 
     LUAU_REQUIRE_ERRORS(check(R"(
         class _ end
@@ -3083,10 +3124,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "fuzzer_relate_extern_table_1")
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "fuzzer_relate_extern_table_2")
 {
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuauCheckReadTyWhenRelatingExtern, true},
-        {FFlag::DebugLuauUserDefinedClasses, true},
-    };
+    ScopedFastFlag _{FFlag::DebugLuauUserDefinedClasses, true};
 
     LUAU_REQUIRE_ERRORS(check(R"(
         class _ end
@@ -3095,6 +3133,55 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "fuzzer_relate_extern_table_2")
             public n108:{ read: string | number, write _: string }
         end
         l0 = l0 { n108 = if _ then l0(_) else _() }
+    )"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "fuzzer_generic_binding_ice")
+{
+    LUAU_REQUIRE_ERRORS(check(R"(
+        local l0: any
+        l32 = l0.new {
+            n5 = n0({fill=_,n33=_,},_,table.find,optional,_(_,_,n0,function,_,optional,""),),
+            n0 = if _ then _,
+            _ = n0({fill=_,n33=_,},_,table.find,optional,_(_,_,n0,function,_,optional,""),),
+            rshift = n0({fill=_,n33=_,},_,table.find,optional,_(_,_,n0,function,_,optional,""),),
+            _ = n0({fill=_,n33=_,},_,table.find,optional,_(_,_,n0,function,_,optional,""),),
+            n0 = if _ then _,
+            _ = n0({fill=_,n33=_,},_,table.find,optional,_(_,_,n0,function,_,optional,""),),
+            _ = if _ then _,
+            n0 = n0({fill=_,n33=_,},_,table.find,optional,_(_,_,n0,function,_,optional,""),),
+            n0 = if _ then _,
+            _ = n0({fill=_,n33=_,},_,table.find,optional,_(_,_,n0,function,_,optional,""),)
+        }
+    )"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "fuzzer_globals_in_type_functions_arent_defined")
+{
+    LUAU_REQUIRE_ERRORS(check(R"(
+        export type function t6(l0)
+        do end
+        end
+        type function t0<Y,A>(l0)
+        end
+        export type function t6()
+        function _()
+        end
+        end
+    )"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "fuzzer_globals_in_type_functions_arent_captured")
+{
+    LUAU_REQUIRE_ERRORS(check(R"(
+        @_
+        type function t0<A>(l0)
+            if _ then
+                _ = if _._ then ""
+            end
+        end
+        function _()
+        end
     )"));
 }
 

@@ -6,7 +6,7 @@
 #include "Luau/ConstraintGraph.h"
 #include "Luau/ConstraintSet.h"
 #include "Luau/DataFlowGraph.h"
-#include "Luau/DenseHash2.h"
+#include "Luau/DenseHash.h"
 #include "Luau/Error.h"
 #include "Luau/Location.h"
 #include "Luau/Module.h"
@@ -95,7 +95,7 @@ struct ConstraintSolver
     // The entire set of constraints that the solver is trying to resolve.
     ConstraintSet constraintSet;
     std::vector<NotNull<Constraint>> constraints;
-    NotNull<DenseHashMap2<Scope*, TypeId>> scopeToFunction;
+    NotNull<DenseHashMap<Scope*, TypeId>> scopeToFunction;
     NotNull<Scope> rootScope;
     ModulePtr module; // Clip with LuauCyclicRequireTypeInference
     // Used for solver-scoped errors not attributable to a specific constraint
@@ -119,20 +119,20 @@ struct ConstraintSolver
     std::vector<NotNull<const Constraint>> unsolvedConstraints;
 
     // Memoized instantiations of type aliases.
-    DenseHashMap2<InstantiationSignature, TypeId, HashInstantiationSignature> instantiatedAliases;
+    DenseHashMap<InstantiationSignature, TypeId, HashInstantiationSignature> instantiatedAliases;
     // Breadcrumbs for where a free type's upper bound was expanded. We use
     // these to provide more helpful error messages when a free type is solved
     // as never unexpectedly.
-    DenseHashMap2<TypeId, std::vector<std::pair<Location, TypeId>>> upperBoundContributors;
+    DenseHashMap<TypeId, std::vector<std::pair<Location, TypeId>>> upperBoundContributors;
 
     // Irreducible/uninhabited type functions or type pack functions.
-    DenseHashSet2<const void*> uninhabitedTypeFunctions;
+    DenseHashSet<const void*> uninhabitedTypeFunctions;
 
-    DenseHashMap2<SubtypeConstraintRecord, Constraint*, HashSubtypeConstraintRecord> seenConstraints;
+    DenseHashMap<SubtypeConstraintRecord, Constraint*, HashSubtypeConstraintRecord> seenConstraints;
 
     // The set of types that will definitely be unchanged by generalization.
-    DenseHashSet2<TypeId> generalizedTypes_;
-    const NotNull<DenseHashSet2<TypeId>> generalizedTypes{&generalizedTypes_};
+    DenseHashSet<TypeId> generalizedTypes_;
+    const NotNull<DenseHashSet<TypeId>> generalizedTypes{&generalizedTypes_};
 
     // Recorded errors that take place within the solver.
     ErrorVec errors;
@@ -143,7 +143,8 @@ struct ConstraintSolver
     DcrLogger* logger;
     TypeCheckLimits limits;
 
-    DenseHashMap2<TypeId, const Constraint*> typeFunctionsToFinalize;
+    DenseHashMap<TypeId, const Constraint*> typeFunctionsToFinalize;
+    DenseHashMap<TypeId, const Constraint*> typeAliasesToExpand;
 
     explicit ConstraintSolver(
         NotNull<Normalizer> normalizer,
@@ -165,7 +166,7 @@ struct ConstraintSolver
         NotNull<TypeFunctionRuntime> typeFunctionRuntime,
         NotNull<Scope> rootScope,
         std::vector<NotNull<Constraint>> constraints,
-        NotNull<DenseHashMap2<Scope*, TypeId>> scopeToFunction,
+        NotNull<DenseHashMap<Scope*, TypeId>> scopeToFunction,
         ModulePtr module,
         NotNull<ModuleResolver> moduleResolver,
         std::vector<RequireCycle> requireCycles,
@@ -200,13 +201,17 @@ private:
 
     void generalizeOneType(TypeId ty);
 
-    // Clip with LuauRemoveConstraintSolverEmplace
-    template<typename T, typename... Args>
-    void DEPRECATED_emplace(NotNull<const Constraint> constraint, TypeId ty, Args&&... args);
+    std::optional<std::pair<TypeId, bool>> lookupTablePropHelper(
+        NotNull<const Constraint> constraint,
+        TypeId subjectType,
+        const std::string& propName,
+        ValueContext context,
+        TypeIds& blockedTypes,
+        DenseHashMap<TypeId, std::optional<std::pair<TypeId, bool>>>& cache,
+        bool inConditional,
+        bool suppressSimplification
+    );
 
-    // Clip with LuauRemoveConstraintSolverEmplace
-    template<typename T, typename... Args>
-    void DEPRECATED_emplace(NotNull<const Constraint> constraint, TypePackId tp, Args&&... args);
 
 public:
     /** Attempt to dispatch a constraint.  Returns true if it was successful. If
@@ -221,10 +226,8 @@ public:
     bool tryDispatch(const IterableConstraint& c, NotNull<const Constraint> constraint, bool force);
     bool tryDispatch(const NameConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const TypeAliasExpansionConstraint& c, NotNull<const Constraint> constraint);
-    bool tryDispatch(const FunctionCallConstraint& c, NotNull<const Constraint> constraint, bool force);
+    bool tryDispatch(const FunctionCallConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const FunctionCheckConstraint& c, NotNull<const Constraint> constraint, bool force);
-    // Clip with LuauRemovePrimitiveTypeConstraint
-    bool DEPRECATED_tryDispatch(const DEPRECATED_PrimitiveTypeConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const HasPropConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const TypeInstantiationConstraint& c, NotNull<const Constraint> constraint);
 
@@ -234,7 +237,7 @@ public:
         TypeId subjectType,
         TypeId indexType,
         TypeId resultType,
-        Set<TypeId>& seen
+        DenseHashSet<TypeId>& seen
     );
     bool tryDispatch(const HasIndexerConstraint& c, NotNull<const Constraint> constraint);
 
@@ -257,7 +260,7 @@ public:
     // for a, ... in next_function, t, ... do
     bool tryDispatchIterableFunction(TypeId nextTy, TypeId tableTy, const IterableConstraint& c, NotNull<const Constraint> constraint);
 
-    TablePropLookupResult lookupTableProp(
+    TablePropLookupResult lookupTableProp_DEPRECATED(
         NotNull<const Constraint> constraint,
         TypeId subjectType,
         const std::string& propName,
@@ -266,14 +269,23 @@ public:
         bool suppressSimplification = false
     );
 
-    TablePropLookupResult lookupTableProp(
+    TablePropLookupResult lookupTableProp_DEPRECATED(
         NotNull<const Constraint> constraint,
         TypeId subjectType,
         const std::string& propName,
         ValueContext context,
         bool inConditional,
         bool suppressSimplification,
-        Set<TypeId>& seen
+        DenseHashSet<TypeId>& seen
+    );
+
+    TablePropLookupResult lookupTableProp(
+        NotNull<const Constraint> constraint,
+        TypeId subjectType,
+        const std::string& propName,
+        ValueContext context,
+        bool inConditional,
+        bool suppressSimplification
     );
 
     /**

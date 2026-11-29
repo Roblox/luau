@@ -1,9 +1,12 @@
 // This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Config.h"
+#include "Luau/ControlFlowGraph.h"
+#include "Luau/DumpCFG.h"
 #include "Luau/Frontend.h"
 #include "Luau/LuauConfig.h"
 #include "Luau/ModuleResolver.h"
+#include "Luau/Parser.h"
 #include "Luau/PrettyPrinter.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
@@ -24,6 +27,7 @@
 #include <mutex>
 #include <queue>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <fstream>
 
@@ -33,6 +37,7 @@
 
 LUAU_FASTFLAG(DebugLuauTimeTracing)
 LUAU_FASTFLAG(DebugLuauLogSolverToJsonFile)
+LUAU_FASTFLAG(DebugLuauAnalyzeDumpsCFG)
 
 enum class ReportFormat
 {
@@ -128,6 +133,42 @@ static bool reportModuleResult(Luau::Frontend& frontend, const Luau::ModuleName&
     return cr->errors.empty() && cr->lintResult.errors.empty();
 }
 
+static int dumpControlFlowGraphs(const std::vector<std::string>& paths)
+{
+    int failed = 0;
+
+    for (const std::string& path : paths)
+    {
+        std::optional<std::string> source = readFile(path);
+        if (!source)
+        {
+            fprintf(stderr, "Error opening %s\n", path.c_str());
+            ++failed;
+            continue;
+        }
+
+        Luau::Allocator allocator;
+        Luau::AstNameTable names{allocator};
+        Luau::ParseOptions options;
+        options.allowDeclarationSyntax = true;
+        Luau::ParseResult parseResult = Luau::Parser::parse(source->data(), source->size(), names, allocator, options);
+
+        if (!parseResult.errors.empty())
+        {
+            for (const Luau::ParseError& error : parseResult.errors)
+                report(ReportFormat::Default, path.c_str(), error.getLocation(), "SyntaxError", error.getMessage().c_str());
+            ++failed;
+            continue;
+        }
+
+        Luau::CFGAllocator cfgAllocator;
+        auto cfg = Luau::CFGBuilder::makeCFG(Luau::NotNull{&cfgAllocator}, parseResult.root);
+        printf("%s", Luau::dumpCFG(*cfg).c_str());
+    }
+
+    return failed > 0 ? 1 : 0;
+}
+
 static void displayHelp(const char* argv0)
 {
     printf("Usage: %s [--mode] [options] [file list]\n", argv0);
@@ -139,8 +180,8 @@ static void displayHelp(const char* argv0)
     printf("Available options:\n");
     printf("  --formatter=plain: report analysis errors in Luacheck-compatible format\n");
     printf("  --formatter=gnu: report analysis errors in GNU-compatible format\n");
-    printf("  --mode=strict: default to strict mode when typechecking\n");
-    printf("  --solver={new|old}: selects which typechecker to use (defaults to the new solver)\n");
+    printf("  --mode={strict|nonstrict}: set the analyzer to use the given mode as the default for typechecking (default: `nonstrict`)\n");
+    printf("  --solver={new|old}: selects which typechecker to use (default: `new`)\n");
     printf("  --timetrace: record compiler time tracing information into trace.json\n");
 }
 
@@ -235,7 +276,7 @@ struct CliConfigResolver : Luau::ConfigResolver
     mutable std::unordered_map<std::string, Luau::Config> configCache;
     mutable std::vector<std::pair<std::string, std::string>> configErrors;
 
-    CliConfigResolver(Luau::Mode mode)
+    explicit CliConfigResolver(Luau::Mode mode)
     {
         defaultConfig.mode = mode;
     }
@@ -322,7 +363,7 @@ struct CliConfigResolver : Luau::ConfigResolver
 
 struct TaskScheduler
 {
-    TaskScheduler(unsigned threadCount)
+    explicit TaskScheduler(unsigned threadCount)
         : threadCount(threadCount)
     {
         for (unsigned i = 0; i < threadCount; i++)
@@ -344,6 +385,9 @@ struct TaskScheduler
         for (std::thread& worker : workers)
             worker.join();
     }
+
+    TaskScheduler(const TaskScheduler&) = delete;
+    TaskScheduler& operator=(const TaskScheduler&) = delete;
 
     std::function<void()> pop()
     {
@@ -409,7 +453,6 @@ int main(int argc, char** argv)
     int threadCount = 0;
     std::string basePath = "";
     Luau::SolverMode solverMode = Luau::SolverMode::New;
-
     for (int i = 1; i < argc; ++i)
     {
         if (argv[i][0] != '-')
@@ -421,6 +464,8 @@ int main(int argc, char** argv)
             format = ReportFormat::Gnu;
         else if (strcmp(argv[i], "--mode=strict") == 0)
             mode = Luau::Mode::Strict;
+        else if (strcmp(argv[i], "--mode=nonstrict") == 0)
+            mode = Luau::Mode::Nonstrict;
         else if (strcmp(argv[i], "--annotate") == 0)
             annotate = true;
         else if (strcmp(argv[i], "--timetrace") == 0)
@@ -433,6 +478,14 @@ int main(int argc, char** argv)
             basePath = std::string{argv[i] + 10};
         else if (strcmp(argv[i], "--solver=old") == 0)
             solverMode = Luau::SolverMode::Old;
+        else if (strcmp(argv[i], "--solver=new") == 0)
+            solverMode = Luau::SolverMode::New;
+        else
+        {
+            fprintf(stderr, "Error: Unrecognized option '%s'.\n\n", argv[i]);
+            displayHelp(argv[0]);
+            return 1;
+        }
     }
 
 #if !defined(LUAU_ENABLE_TIME_TRACE)
@@ -466,7 +519,7 @@ int main(int argc, char** argv)
 
             std::ofstream os(path);
 
-            os << log << std::endl;
+            os << log << "\n";
             printf("Wrote JSON log to %s\n", path.c_str());
         };
     }
@@ -479,6 +532,9 @@ int main(int argc, char** argv)
 #endif
 
     std::vector<std::string> files = getSourceFiles(argc, argv);
+
+    if (FFlag::DebugLuauAnalyzeDumpsCFG)
+        return dumpControlFlowGraphs(files);
 
     for (const std::string& path : files)
         frontend.queueModuleCheck(path);
@@ -519,13 +575,26 @@ int main(int argc, char** argv)
             "InternalCompilerError",
             Luau::toString(error, Luau::TypeErrorToStringOptions{frontend.fileResolver}).c_str()
         );
-        return 1;
+
+        // Internal compile errors get their own exit code.
+        return 2;
     }
 
     int failed = 0;
 
     for (const Luau::ModuleName& name : checkedModules)
-        failed += !reportModuleResult(frontend, name, format, annotate);
+        failed += reportModuleResult(frontend, name, format, annotate) ? 0 : 1;
+
+    std::unordered_set<Luau::ModuleName> checkedNames(checkedModules.begin(), checkedModules.end());
+
+    for (const std::string& path : files)
+    {
+        if (checkedNames.count(path) == 0)
+        {
+            fprintf(stderr, "Error opening %s\n", path.c_str());
+            failed++;
+        }
+    }
 
     if (!configResolver.configErrors.empty())
     {
@@ -538,5 +607,5 @@ int main(int argc, char** argv)
     if (format == ReportFormat::Luacheck)
         return 0;
     else
-        return failed ? 1 : 0;
+        return failed != 0 ? 1 : 0;
 }

@@ -8,7 +8,8 @@
 
 #include <math.h>
 
-LUAU_FASTFLAG(LuauTrackPrefixLocal)
+LUAU_FASTFLAG(LuauExperimentalIfLocalAnalysis)
+LUAU_FASTFLAG(LuauExperimentalWhileLocalAnalysis)
 
 namespace Luau
 {
@@ -332,18 +333,6 @@ struct AstJsonEncoder : public AstVisitor
         );
     }
 
-    void write(class AstExprConstantInteger* node)
-    {
-        writeNode(
-            node,
-            "AstExprConstantInteger",
-            [&]()
-            {
-                write("value", node->value);
-            }
-        );
-    }
-
     void write(class AstExprConstantString* node)
     {
         writeNode(
@@ -568,6 +557,10 @@ struct AstJsonEncoder : public AstVisitor
                 PROP(trueExpr);
                 PROP(hasElse);
                 PROP(falseExpr);
+                if (FFlag::LuauExperimentalIfLocalAnalysis && node->conditionLocal)
+                {
+                    write("conditionLocal", node->conditionLocal);
+                }
             }
         );
     }
@@ -741,6 +734,10 @@ struct AstJsonEncoder : public AstVisitor
                 if (node->elsebody)
                     PROP(elsebody);
                 write("hasThen", node->thenLocation.has_value());
+                if (FFlag::LuauExperimentalIfLocalAnalysis && node->conditionLocal)
+                {
+                    write("conditionLocal", node->conditionLocal);
+                }
             }
         );
     }
@@ -755,6 +752,10 @@ struct AstJsonEncoder : public AstVisitor
                 PROP(condition);
                 PROP(body);
                 PROP(hasDo);
+                if (FFlag::LuauExperimentalWhileLocalAnalysis && node->conditionLocal)
+                {
+                    write("conditionLocal", node->conditionLocal);
+                }
             }
         );
     }
@@ -1018,7 +1019,7 @@ struct AstJsonEncoder : public AstVisitor
                     PROP(prefix);
                 if (node->prefixLocation)
                     write("prefixLocation", *node->prefixLocation);
-                if (FFlag::LuauTrackPrefixLocal && node->prefixLocal)
+                if (node->prefixLocal)
                     write("prefixLocal", node->prefixLocal);
                 PROP(name);
                 PROP(nameLocation);
@@ -1249,12 +1250,6 @@ struct AstJsonEncoder : public AstVisitor
     }
 
     bool visit(class AstExprConstantNumber* node) override
-    {
-        write(node);
-        return false;
-    }
-
-    bool visit(class AstExprConstantInteger* node) override
     {
         write(node);
         return false;

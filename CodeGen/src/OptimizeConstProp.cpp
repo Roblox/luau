@@ -1,7 +1,7 @@
 // This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/OptimizeConstProp.h"
 
-#include "Luau/DenseHash2.h"
+#include "Luau/DenseHash.h"
 #include "Luau/IrData.h"
 #include "Luau/IrBuilder.h"
 #include "Luau/IrUtils.h"
@@ -10,30 +10,33 @@
 #include "lobject.h"
 #include "lstate.h"
 
-#include <limits.h>
-#include <math.h>
-
 #include <algorithm>
 #include <array>
+#include <optional>
+#include <tuple>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+#include <limits.h>
+#include <math.h>
 
 LUAU_FASTINTVARIABLE(LuauCodeGenMinLinearBlockPath, 3)
 LUAU_FASTINTVARIABLE(LuauCodeGenReuseSlotLimit, 64)
 LUAU_FASTINTVARIABLE(LuauCodeGenReuseUdataTagLimit, 64)
 LUAU_FASTINTVARIABLE(LuauCodeGenLiveSlotReuseLimit, 8)
 LUAU_FASTFLAGVARIABLE(DebugLuauAbortingChecks)
-LUAU_FASTFLAGVARIABLE(LuauCodegenLinearNoCall)
-LUAU_FLAGVERSION(LuauCodegenLinearNoCall, 2)
-LUAU_FASTFLAGVARIABLE(LuauCodegenSubstituteReplacements)
-LUAU_FASTFLAGVARIABLE(LuauCodegenConstVectorBufferRead)
-LUAU_FASTFLAGVARIABLE(LuauCodegenOriginVerifyMatch)
-LUAU_FASTFLAGVARIABLE(LuauCodegenPropagateFallbackTags)
+LUAU_FASTFLAGVARIABLE(LuauCodegenForwardSplitStore)
+LUAU_FASTFLAGVARIABLE(LuauCodegenMarkUsed)
+LUAU_FASTFLAG(LuauCodegenUserdataDirect)
+LUAU_FASTFLAG(LuauCodegenMultiLaneDot)
 
 namespace Luau
 {
 namespace CodeGen
 {
+
+constexpr uint32_t kRegisterVersionLimit = 0x0007ffff;
 
 // Data we know about the register value
 struct RegisterInfo
@@ -98,9 +101,6 @@ static uint8_t tryGetTagForTypename(std::string_view name, bool forTypeof)
 
     if (name == "number")
         return LUA_TNUMBER;
-
-    if (name == "integer")
-        return LUA_TINTEGER;
 
     // typeof(vector) can be changed by environment
     // TODO: support the environment option
@@ -178,6 +178,9 @@ struct ConstPropState
             {
                 info->tag = tag;
                 info->version++;
+
+                if (info->version == kRegisterVersionLimit)
+                    reachedLimits = true;
             }
         }
     }
@@ -200,7 +203,23 @@ struct ConstPropState
             {
                 info->value = value;
                 info->version++;
+
+                if (info->version == kRegisterVersionLimit)
+                    reachedLimits = true;
             }
+        }
+    }
+
+    void killStore(IrBlock& block, IrInst& inst)
+    {
+        if (OP_A(inst).kind == IrOpKind::VmReg && markedDead[vmRegOp(OP_A(inst))])
+        {
+            markedDead.reset(vmRegOp(OP_A(inst)));
+            replace(function, block, function.getInstIndex(inst), {IrCmd::MARK_USED, {OP_A(inst), build.constInt(1)}});
+        }
+        else
+        {
+            kill(function, inst);
         }
     }
 
@@ -217,6 +236,9 @@ struct ConstPropState
         }
 
         reg.version++;
+
+        if (reg.version == kRegisterVersionLimit)
+            reachedLimits = true;
     }
 
     void invalidateTag(IrOp regOp)
@@ -397,7 +419,7 @@ struct ConstPropState
     {
         CODEGEN_ASSERT(op.kind == IrOpKind::VmReg);
         uint32_t version = regs[vmRegOp(op)].version;
-        CODEGEN_ASSERT(version <= 0xffffff);
+        CODEGEN_ASSERT(version <= kRegisterVersionLimit);
         op.index = vmRegOp(op) | (version << 8);
         return IrInst{loadCmd, {op}};
     }
@@ -446,11 +468,6 @@ struct ConstPropState
             {
                 if (uint32_t* prevIdx = getPreviousVersionedLoadIndex(IrCmd::LOAD_DOUBLE, vmReg))
                     return std::make_pair(IrCmd::LOAD_DOUBLE, *prevIdx);
-            }
-            else if (tag == LUA_TINTEGER)
-            {
-                if (uint32_t* prevIdx = getPreviousVersionedLoadIndex(IrCmd::LOAD_INT64, vmReg))
-                    return std::make_pair(IrCmd::LOAD_INT64, *prevIdx);
             }
             else if (LUA_VECTOR_DOUBLE == 0 && tag == LUA_TVECTOR)
             {
@@ -532,6 +549,33 @@ struct ConstPropState
         valueMap[versionedVmRegLoad(loadCmd, OP_A(storeInst))] = OP_B(storeInst).index;
     }
 
+    void forwardVmRegSplitStoreToLoad(IrInst& storeInst)
+    {
+        CODEGEN_ASSERT(storeInst.cmd == IrCmd::STORE_SPLIT_TVALUE);
+        CODEGEN_ASSERT(OP_A(storeInst).kind == IrOpKind::VmReg);
+
+        // To avoid captured register invalidation tracking in lowering later, values from stores into captured registers are not propagated
+        // This prevents the case where store creates an alternative value location in case of a spill and is then clobbered in a user call
+        if (function.cfg.captured.regs.test(vmRegOp(OP_A(storeInst))))
+            return;
+
+        if (OP_C(storeInst).kind != IrOpKind::Inst)
+            return;
+
+        uint8_t tag = function.tagOp(OP_B(storeInst));
+        IrCmd loadCmd = IrCmd::NOP;
+
+        if (tag == LUA_TBOOLEAN)
+            loadCmd = IrCmd::LOAD_INT;
+        else if (tag == LUA_TNUMBER)
+            loadCmd = IrCmd::LOAD_DOUBLE;
+        else if (isGCO(tag))
+            loadCmd = IrCmd::LOAD_POINTER;
+
+        if (loadCmd != IrCmd::NOP)
+            valueMap[versionedVmRegLoad(loadCmd, OP_A(storeInst))] = OP_C(storeInst).index;
+    }
+
     // When loading from a VM register, there might be an instruction that has loaded the whole TValue
     // That TValue might have a CHECK_TAG data associated with it
     bool substituteTagLoadWithTValueData(IrBuilder& build, IrInst& loadInst)
@@ -606,28 +650,14 @@ struct ConstPropState
             if (tvalueLoad.cmd != IrCmd::LOAD_TVALUE || OP_A(tvalueLoad).kind != IrOpKind::VmReg)
                 return false;
 
-            if (FFlag::LuauCodegenOriginVerifyMatch)
+            uint8_t prevLoadReg = vmRegOp(OP_A(tvalueLoad));
+
+            if (prevLoadReg == vmRegOp(OP_A(loadInst)))
+                return false;
+
+            // Previous load is still linked to the same register
+            if (RegisterLink* link = tryGetRegLink(IrOp{IrOpKind::Inst, *prevIdx}); link && link->reg == prevLoadReg)
             {
-                uint8_t prevLoadReg = vmRegOp(OP_A(tvalueLoad));
-
-                if (prevLoadReg == vmRegOp(OP_A(loadInst)))
-                    return false;
-
-                // Previous load is still linked to the same register
-                if (RegisterLink* link = tryGetRegLink(IrOp{IrOpKind::Inst, *prevIdx}); link && link->reg == prevLoadReg)
-                {
-                    replace(function, OP_A(loadInst), OP_A(tvalueLoad));
-                    return true;
-                }
-            }
-            else
-            {
-                if (vmRegOp(OP_A(tvalueLoad)) == vmRegOp(OP_A(loadInst)))
-                    return false;
-
-                if (tryGetRegLink(IrOp{IrOpKind::Inst, *prevIdx}) == nullptr)
-                    return false;
-
                 replace(function, OP_A(loadInst), OP_A(tvalueLoad));
                 return true;
             }
@@ -641,7 +671,7 @@ struct ConstPropState
         IrOp op = OP_A(loadInst);
         CODEGEN_ASSERT(op.kind == IrOpKind::VmUpvalue);
         uint32_t version = regs[vmUpvalueOp(op)].version;
-        CODEGEN_ASSERT(version <= 0xffffff);
+        CODEGEN_ASSERT(version <= kRegisterVersionLimit);
         op.index = vmUpvalueOp(OP_A(loadInst)) | (version << 8);
         return IrInst{loadInst.cmd, {op}};
     }
@@ -762,12 +792,12 @@ struct ConstPropState
                 base.offset -= int(*rhsNum) * base.scale;
                 base.op = OP_A(inst);
             }
-            else if (inst.cmd == IrCmd::MUL_NUM && lhsNum && isValidDoubleForImmediate(*lhsNum))
+            else if (inst.cmd == IrCmd::MUL_NUM && lhsNum && isValidDoubleForImmediate(*lhsNum) && int(*lhsNum) != 0)
             {
                 base.scale *= int(*lhsNum);
                 base.op = OP_B(inst);
             }
-            else if (inst.cmd == IrCmd::MUL_NUM && rhsNum && isValidDoubleForImmediate(*rhsNum))
+            else if (inst.cmd == IrCmd::MUL_NUM && rhsNum && isValidDoubleForImmediate(*rhsNum) && int(*rhsNum) != 0)
             {
                 base.scale *= int(*rhsNum);
                 base.op = OP_A(inst);
@@ -932,8 +962,7 @@ struct ConstPropState
             }
 
             // Forward component reads from a constant vector pointer
-            if (FFlag::LuauCodegenConstVectorBufferRead && addrInst.cmd == IrCmd::LOAD_POINTER && OP_A(addrInst).kind == IrOpKind::VmReg &&
-                function.proto)
+            if (addrInst.cmd == IrCmd::LOAD_POINTER && OP_A(addrInst).kind == IrOpKind::VmReg && function.proto)
             {
                 if (uint32_t* prevIdx = getPreviousVersionedLoadIndex(IrCmd::LOAD_TVALUE, OP_A(addrInst)))
                 {
@@ -1060,6 +1089,13 @@ struct ConstPropState
                             return;
                         }
                         break;
+                    case IrCmd::BUFFER_READF32X4:
+                        if (info.loadCmd == IrCmd::BUFFER_READF32X4)
+                        {
+                            substitute(function, loadInst, info.value);
+                            return;
+                        }
+                        break;
                     default:
                         CODEGEN_ASSERT(!"unknown load instruction");
                     }
@@ -1088,13 +1124,11 @@ struct ConstPropState
         bufferLoadStoreInfo.push_back(info);
     }
 
-    void forwardBufferStoreToLoad(IrInst& storeInst, IrCmd loadCmd, uint8_t accessSize)
+    bool invalidateBufferRange(IrInst& storeInst, uint8_t accessSize, uint8_t tag, std::optional<int> offset)
     {
-        uint8_t tag = function.tagOp(OP_D(storeInst));
-
         // Writing at unknown offset removes everything in the same kind of memory (buffer/userdata)
         // For userdata, we could check where the pointer is coming from, but we don't have an example of such usage
-        if (OP_B(storeInst).kind != IrOpKind::Constant)
+        if (!offset)
         {
             for (size_t i = 0; i < bufferLoadStoreInfo.size();)
             {
@@ -1111,17 +1145,15 @@ struct ConstPropState
                 }
             }
 
-            return;
+            return false;
         }
-
-        int offset = function.intOp(OP_B(storeInst));
 
         // Write at a constant offset invalidates that range in every object unless we know the pointers are unrelated
         for (size_t i = 0; i < bufferLoadStoreInfo.size();)
         {
             BufferLoadStoreInfo& info = bufferLoadStoreInfo[i];
 
-            bool intersectingRange = offset + accessSize - 1 >= info.offset && offset <= info.offset + info.accessSize - 1;
+            bool intersectingRange = *offset + accessSize - 1 >= info.offset && *offset <= info.offset + info.accessSize - 1;
 
             if (intersectingRange && info.tag == tag)
             {
@@ -1144,6 +1176,17 @@ struct ConstPropState
                 i++;
             }
         }
+
+        return true;
+    }
+
+    void forwardBufferStoreToLoad(IrInst& storeInst, IrCmd loadCmd, uint8_t accessSize)
+    {
+        uint8_t tag = function.tagOp(OP_D(storeInst));
+        std::optional<int> offset = function.asIntOp(OP_B(storeInst));
+
+        if (!invalidateBufferRange(storeInst, accessSize, tag, offset))
+            return;
 
         IrOp value = OP_C(storeInst);
 
@@ -1170,7 +1213,7 @@ struct ConstPropState
         info.address = OP_A(storeInst);
         info.value = value;
 
-        info.offset = offset;
+        info.offset = *offset;
 
         bufferLoadStoreInfo.push_back(info);
     }
@@ -1363,6 +1406,7 @@ struct ConstPropState
         maxReg = 0;
         instPos = 0u;
 
+        reachedLimits = false;
         inSafeEnv = false;
         checkedGc = false;
 
@@ -1376,6 +1420,8 @@ struct ConstPropState
         instNotReadonly.clear();
         instNoMetatable.clear();
         instArraySize.clear();
+
+        markedDead.reset();
 
         invalidateValuePropagation();
         invalidateHeapTableData();
@@ -1394,23 +1440,24 @@ struct ConstPropState
     // Number of the instruction being processed
     uint32_t instPos = 0;
 
+    bool reachedLimits = false;
     bool inSafeEnv = false;
     bool checkedGc = false;
 
     // Stores which register does the instruction value correspond to (and at which version of the register)
-    DenseHashMap2<uint32_t, RegisterLink> instLink;
+    DenseHashMap<uint32_t, RegisterLink> instLink;
 
     // Stored the tag of a TValue stored in an instruction and will never change
-    DenseHashMap2<uint32_t, uint8_t> instTag;
-    DenseHashMap2<uint32_t, IrOp> instValue;
+    DenseHashMap<uint32_t, uint8_t> instTag;
+    DenseHashMap<uint32_t, IrOp> instValue;
 
-    DenseHashMap2<IrInst, uint32_t, IrInstHash, IrInstEq> valueMap;
+    DenseHashMap<IrInst, uint32_t, IrInstHash, IrInstEq> valueMap;
 
     // For upvalue load-store optimizations, we just keep track of the last known value of the upvalue
-    DenseHashMap2<uint8_t, uint32_t> upvalueMap;
+    DenseHashMap<uint8_t, uint32_t> upvalueMap;
 
     // For load-store optimizations of table elements, separate maps for hash and array parts as writes to one do not affect the other
-    DenseHashMap2<uint32_t, uint32_t> hashValueCache;
+    DenseHashMap<uint32_t, uint32_t> hashValueCache;
     std::vector<ArrayValueEntry> arrayValueCache;
 
     // Some instruction re-uses can't be stored in valueMap because of extra requirements
@@ -1433,9 +1480,11 @@ struct ConstPropState
     uint32_t loadEnvIdx = kInvalidInstIdx;
 
     // Properties associated with a table contained in an SSA register pointer
-    DenseHashSet2<uint32_t> instNotReadonly;
-    DenseHashSet2<uint32_t> instNoMetatable;
-    DenseHashMap2<uint32_t, int> instArraySize;
+    DenseHashSet<uint32_t> instNotReadonly;
+    DenseHashSet<uint32_t> instNoMetatable;
+    DenseHashMap<uint32_t, int> instArraySize;
+
+    std::bitset<256> markedDead;
 
     std::vector<uint32_t> rangeEndTemp;
 };
@@ -1515,7 +1564,6 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_BUFFER_READU32:
     case LBF_BUFFER_READF32:
     case LBF_BUFFER_READF64:
-    case LBF_BUFFER_READINTEGER:
     case LBF_VECTOR_MAGNITUDE:
     case LBF_VECTOR_NORMALIZE:
     case LBF_VECTOR_CROSS:
@@ -1532,55 +1580,28 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_MATH_ISNAN:
     case LBF_MATH_ISINF:
     case LBF_MATH_ISFINITE:
-    case LBF_INTEGER_ADD:
-    case LBF_INTEGER_MUL:
-    case LBF_INTEGER_IDIV:
-    case LBF_INTEGER_LT:
-    case LBF_INTEGER_CREATE:
-    case LBF_INTEGER_MOD:
-    case LBF_INTEGER_SUB:
-    case LBF_INTEGER_LE:
-    case LBF_INTEGER_GT:
-    case LBF_INTEGER_GE:
-    case LBF_INTEGER_ULT:
-    case LBF_INTEGER_ULE:
-    case LBF_INTEGER_UGT:
-    case LBF_INTEGER_UGE:
-    case LBF_INTEGER_DIV:
-    case LBF_INTEGER_NEG:
-    case LBF_INTEGER_BSWAP:
-    case LBF_INTEGER_MIN:
-    case LBF_INTEGER_MAX:
-    case LBF_INTEGER_REM:
-    case LBF_INTEGER_UDIV:
-    case LBF_INTEGER_UREM:
-    case LBF_INTEGER_BAND:
-    case LBF_INTEGER_BOR:
-    case LBF_INTEGER_BNOT:
-    case LBF_INTEGER_BXOR:
-    case LBF_INTEGER_BTEST:
-    case LBF_INTEGER_COUNTRZ:
-    case LBF_INTEGER_COUNTLZ:
-    case LBF_INTEGER_LSHIFT:
-    case LBF_INTEGER_RSHIFT:
-    case LBF_INTEGER_ARSHIFT:
-    case LBF_INTEGER_LROTATE:
-    case LBF_INTEGER_RROTATE:
-    case LBF_INTEGER_CLAMP:
-    case LBF_INTEGER_EXTRACT:
-    case LBF_INTEGER_TONUMBER:
+    case LBF_BUFFER_READVECTORF32X2:
+    case LBF_BUFFER_READVECTORF32X3:
+    case LBF_BUFFER_READVECTORF32X4:
         break;
     case LBF_BUFFER_WRITEU8:
     case LBF_BUFFER_WRITEU16:
     case LBF_BUFFER_WRITEU32:
     case LBF_BUFFER_WRITEF32:
     case LBF_BUFFER_WRITEF64:
-    case LBF_BUFFER_WRITEINTEGER:
+    case LBF_BUFFER_WRITEVECTORF32X2:
+    case LBF_BUFFER_WRITEVECTORF32X3:
+    case LBF_BUFFER_WRITEVECTORF32X4:
         state.invalidateHeapBufferData();
         break;
     case LBF_TABLE_INSERT:
         state.invalidateHeap();
         return; // table.insert does not modify result registers.
+    case LBF_TABLE_CLEAR:
+        state.invalidateHeap();
+        return; // table.clear does not modify result registers.
+    case LBF_TABLE_CREATE:
+        break;
     case LBF_RAWSET:
         state.invalidateHeap();
         break;
@@ -1650,25 +1671,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         IrOp value = state.tryGetValue(OP_A(inst));
 
         if (function.asIntOp(value))
-        {
-            substitute(function, inst, value);
-        }
-        else if (OP_A(inst).kind == IrOpKind::VmReg)
-        {
-            if (state.substituteOrRecordValueLoadWithTValueData(build, inst))
-                break;
-
-            state.tryRedirectVmRegLoadToTValueOrigin(inst);
-
-            state.substituteOrRecordVmRegLoad(inst);
-        }
-        break;
-    }
-    case IrCmd::LOAD_INT64:
-    {
-        IrOp value = state.tryGetValue(OP_A(inst));
-
-        if (function.asInt64Op(value))
         {
             substitute(function, inst, value);
         }
@@ -1853,7 +1855,10 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
 
                 if (state.tryGetTag(source) == value)
                 {
-                    kill(function, inst);
+                    if (FFlag::LuauCodegenMarkUsed)
+                        state.killStore(block, inst);
+                    else
+                        kill(function, inst);
                 }
                 else
                 {
@@ -1887,7 +1892,10 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                 {
                     if (*prevIdx == OP_B(inst).index)
                     {
-                        kill(function, inst);
+                        if (FFlag::LuauCodegenMarkUsed)
+                            state.killStore(block, inst);
+                        else
+                            kill(function, inst);
                         break;
                     }
                 }
@@ -1905,9 +1913,16 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             if (OP_B(inst).kind == IrOpKind::Constant)
             {
                 if (state.tryGetValue(OP_A(inst)) == OP_B(inst))
-                    kill(function, inst);
+                {
+                    if (FFlag::LuauCodegenMarkUsed)
+                        state.killStore(block, inst);
+                    else
+                        kill(function, inst);
+                }
                 else
+                {
                     state.saveValue(OP_A(inst), OP_B(inst));
+                }
             }
             else
             {
@@ -1915,7 +1930,10 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                 {
                     if (*prevIdx == OP_B(inst).index)
                     {
-                        kill(function, inst);
+                        if (FFlag::LuauCodegenMarkUsed)
+                            state.killStore(block, inst);
+                        else
+                            kill(function, inst);
                         break;
                     }
                 }
@@ -1935,9 +1953,16 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             if (OP_B(inst).kind == IrOpKind::Constant)
             {
                 if (state.tryGetValue(OP_A(inst)) == OP_B(inst))
-                    kill(function, inst);
+                {
+                    if (FFlag::LuauCodegenMarkUsed)
+                        state.killStore(block, inst);
+                    else
+                        kill(function, inst);
+                }
                 else
+                {
                     state.saveValue(OP_A(inst), OP_B(inst));
+                }
             }
             else
             {
@@ -1945,42 +1970,16 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                 {
                     if (*prevIdx == OP_B(inst).index)
                     {
-                        kill(function, inst);
+                        if (FFlag::LuauCodegenMarkUsed)
+                            state.killStore(block, inst);
+                        else
+                            kill(function, inst);
                         break;
                     }
                 }
 
                 state.invalidateValue(OP_A(inst));
                 state.forwardVmRegStoreToLoad(inst, IrCmd::LOAD_INT);
-            }
-        }
-        break;
-    case IrCmd::STORE_INT64:
-        // Unlike STORE_INT (32-bit), do NOT remove TRUNCATE_UINT here:
-        // a 64-bit store uses all bits, so truncation is meaningful.
-
-        if (OP_A(inst).kind == IrOpKind::VmReg)
-        {
-            if (OP_B(inst).kind == IrOpKind::Constant)
-            {
-                if (state.tryGetValue(OP_A(inst)) == OP_B(inst))
-                    kill(function, inst);
-                else
-                    state.saveValue(OP_A(inst), OP_B(inst));
-            }
-            else
-            {
-                if (uint32_t* prevIdx = state.getPreviousVersionedLoadIndex(IrCmd::LOAD_INT64, OP_A(inst)))
-                {
-                    if (*prevIdx == OP_B(inst).index)
-                    {
-                        kill(function, inst);
-                        break;
-                    }
-                }
-
-                state.invalidateValue(OP_A(inst));
-                state.forwardVmRegStoreToLoad(inst, IrCmd::LOAD_INT64);
             }
         }
         break;
@@ -2009,7 +2008,10 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                     {
                         if (*prevIdx == OP_B(inst).index)
                         {
-                            kill(function, inst);
+                            if (FFlag::LuauCodegenMarkUsed)
+                                state.killStore(block, inst);
+                            else
+                                kill(function, inst);
                             break;
                         }
                     }
@@ -2063,9 +2065,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             else if (tag == LUA_TNUMBER &&
                      (value.kind == IrOpKind::Inst || (value.kind == IrOpKind::Constant && function.constOp(value).kind == IrConstKind::Double)))
                 canSplitTvalueStore = true;
-            else if (tag == LUA_TINTEGER &&
-                     (value.kind == IrOpKind::Inst || (value.kind == IrOpKind::Constant && function.constOp(value).kind == IrConstKind::Int64)))
-                canSplitTvalueStore = true;
             else if (tag != 0xff && isGCO(tag) && value.kind == IrOpKind::Inst)
                 canSplitTvalueStore = true;
 
@@ -2102,6 +2101,9 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
 
             if (OP_C(inst).kind == IrOpKind::Constant)
                 state.saveValue(OP_A(inst), OP_C(inst));
+
+            if (FFlag::LuauCodegenForwardSplitStore)
+                state.forwardVmRegSplitStoreToLoad(inst);
         }
         else
         {
@@ -2277,8 +2279,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             {
                 if (function.constOp(value).kind == IrConstKind::Double)
                     tag = LUA_TNUMBER;
-                else if (function.constOp(value).kind == IrConstKind::Int64)
-                    tag = LUA_TINTEGER;
             }
         }
 
@@ -2360,6 +2360,8 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             state.inSafeEnv = true;
         }
         break;
+    case IrCmd::CHECK_YIELDABLE:
+        break;
     case IrCmd::CHECK_BUFFER_LEN:
     {
         std::optional<int> bufferOffset = function.asIntOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst)));
@@ -2374,7 +2376,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         if (bufferOffset)
         {
             // Negative offsets and offsets overflowing signed integer will jump to fallback, no need to keep the check
-            if (*bufferOffset < 0 || unsigned(*bufferOffset) + unsigned(accessSize) >= unsigned(INT_MAX))
+            if (*bufferOffset < 0 || *bufferOffset + minOffset < 0 || unsigned(*bufferOffset) + unsigned(accessSize) >= unsigned(INT_MAX))
             {
                 replace(function, block, index, {IrCmd::JUMP, {OP_F(inst)}});
                 break;
@@ -2523,6 +2525,19 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::BUFFER_WRITEI64:
         state.forwardBufferStoreToLoad(inst, IrCmd::BUFFER_READI64, 8);
         break;
+    case IrCmd::BUFFER_READVECTOR:
+        break;
+    case IrCmd::BUFFER_WRITEVECTOR:
+        CODEGEN_ASSERT(OP_E(inst).kind == IrOpKind::Constant);
+        state.invalidateBufferRange(
+            inst, uint8_t(function.intOp(OP_E(inst)) * sizeof(float)), function.tagOp(OP_D(inst)), function.asIntOp(OP_B(inst)));
+        break;
+    case IrCmd::BUFFER_READF32X4:
+        state.substituteOrRecordBufferLoad(block, index, inst, 16);
+        break;
+    case IrCmd::BUFFER_WRITEF32X4:
+        state.forwardBufferStoreToLoad(inst, IrCmd::BUFFER_READF32X4, 16);
+        break;
     case IrCmd::CHECK_GC:
         // It is enough to perform a GC check once in a block
         if (state.checkedGc)
@@ -2577,6 +2592,15 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     }
     case IrCmd::INVOKE_FASTCALL:
         handleBuiltinEffects(state, LuauBuiltinFunction(function.uintOp(OP_A(inst))), vmRegOp(OP_B(inst)), function.intOp(OP_G(inst)));
+        break;
+
+    case IrCmd::INVOKE_FASTPCALL:
+        state.invalidateRegistersFrom(vmRegOp(OP_A(inst)));
+        state.invalidateUserCall();
+        break;
+    case IrCmd::INVOKE_NAMECALL:
+        state.invalidateRegistersFrom(vmRegOp(OP_B(inst)));
+        state.invalidateUserCall();
         break;
 
         // These instructions don't have an effect on register/memory state we are tracking
@@ -2663,76 +2687,38 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             state.substituteOrRecord(inst, index);
         break;
     case IrCmd::MUL_NUM:
-        if (FFlag::LuauCodegenSubstituteReplacements)
+        if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
         {
-            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
+            if (*k == 1.0) // a * 1.0 = a
             {
-                if (*k == 1.0) // a * 1.0 = a
-                {
-                    substitute(function, inst, OP_A(inst));
-                    break;
-                }
-
-                if (*k == 2.0) // a * 2.0 = a + a
-                    replace(function, block, index, {IrCmd::ADD_NUM, {OP_A(inst), OP_A(inst)}});
-                else if (*k == -1.0) // a * -1.0 = -a
-                    replace(function, block, index, {IrCmd::UNM_NUM, {OP_A(inst)}});
+                substitute(function, inst, OP_A(inst));
+                break;
             }
 
-            state.substituteOrRecord(inst, index);
+            if (*k == 2.0) // a * 2.0 = a + a
+                replace(function, block, index, {IrCmd::ADD_NUM, {OP_A(inst), OP_A(inst)}});
+            else if (*k == -1.0) // a * -1.0 = -a
+                replace(function, block, index, {IrCmd::UNM_NUM, {OP_A(inst)}});
         }
-        else
-        {
-            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
-            {
-                if (*k == 1.0) // a * 1.0 = a
-                    substitute(function, inst, OP_A(inst));
-                else if (*k == 2.0) // a * 2.0 = a + a
-                    replace(function, block, index, {IrCmd::ADD_NUM, {OP_A(inst), OP_A(inst)}});
-                else if (*k == -1.0) // a * -1.0 = -a
-                    replace(function, block, index, {IrCmd::UNM_NUM, {OP_A(inst)}});
-                else
-                    state.substituteOrRecord(inst, index);
-            }
-            else
-                state.substituteOrRecord(inst, index);
-        }
+
+        state.substituteOrRecord(inst, index);
         break;
     case IrCmd::DIV_NUM:
-        if (FFlag::LuauCodegenSubstituteReplacements)
+        if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
         {
-            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
+            if (*k == 1.0) // a / 1.0 = a
             {
-                if (*k == 1.0) // a / 1.0 = a
-                {
-                    substitute(function, inst, OP_A(inst));
-                    break;
-                }
-
-                if (*k == -1.0) // a / -1.0 = -a
-                    replace(function, block, index, {IrCmd::UNM_NUM, {OP_A(inst)}});
-                else if (int exp = 0; frexp(*k, &exp) == 0.5 && exp >= -1000 && exp <= 1000) // a / 2^k = a * 2^-k
-                    replace(function, block, index, {IrCmd::MUL_NUM, {OP_A(inst), build.constDouble(1.0 / *k)}});
+                substitute(function, inst, OP_A(inst));
+                break;
             }
 
-            state.substituteOrRecord(inst, index);
+            if (*k == -1.0) // a / -1.0 = -a
+                replace(function, block, index, {IrCmd::UNM_NUM, {OP_A(inst)}});
+            else if (int exp = 0; frexp(*k, &exp) == 0.5 && exp >= -1000 && exp <= 1000) // a / 2^k = a * 2^-k
+                replace(function, block, index, {IrCmd::MUL_NUM, {OP_A(inst), build.constDouble(1.0 / *k)}});
         }
-        else
-        {
-            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
-            {
-                if (*k == 1.0) // a / 1.0 = a
-                    substitute(function, inst, OP_A(inst));
-                else if (*k == -1.0) // a / -1.0 = -a
-                    replace(function, block, index, {IrCmd::UNM_NUM, {OP_A(inst)}});
-                else if (int exp = 0; frexp(*k, &exp) == 0.5 && exp >= -1000 && exp <= 1000) // a / 2^k = a * 2^-k
-                    replace(function, block, index, {IrCmd::MUL_NUM, {OP_A(inst), build.constDouble(1.0 / *k)}});
-                else
-                    state.substituteOrRecord(inst, index);
-            }
-            else
-                state.substituteOrRecord(inst, index);
-        }
+
+        state.substituteOrRecord(inst, index);
         break;
     case IrCmd::IDIV_NUM:
     case IrCmd::MULADD_NUM:
@@ -2769,76 +2755,38 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             state.substituteOrRecord(inst, index);
         break;
     case IrCmd::MUL_FLOAT:
-        if (FFlag::LuauCodegenSubstituteReplacements)
+        if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
         {
-            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
+            if (float(*k) == 1.0f) // a * 1.0 = a
             {
-                if (float(*k) == 1.0f) // a * 1.0 = a
-                {
-                    substitute(function, inst, OP_A(inst));
-                    break;
-                }
-
-                if (float(*k) == 2.0f) // a * 2.0 = a + a
-                    replace(function, block, index, {IrCmd::ADD_FLOAT, {OP_A(inst), OP_A(inst)}});
-                else if (float(*k) == -1.0f) // a * -1.0 = -a
-                    replace(function, block, index, {IrCmd::UNM_FLOAT, {OP_A(inst)}});
+                substitute(function, inst, OP_A(inst));
+                break;
             }
 
-            state.substituteOrRecord(inst, index);
+            if (float(*k) == 2.0f) // a * 2.0 = a + a
+                replace(function, block, index, {IrCmd::ADD_FLOAT, {OP_A(inst), OP_A(inst)}});
+            else if (float(*k) == -1.0f) // a * -1.0 = -a
+                replace(function, block, index, {IrCmd::UNM_FLOAT, {OP_A(inst)}});
         }
-        else
-        {
-            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
-            {
-                if (float(*k) == 1.0f) // a * 1.0 = a
-                    substitute(function, inst, OP_A(inst));
-                else if (float(*k) == 2.0f) // a * 2.0 = a + a
-                    replace(function, block, index, {IrCmd::ADD_FLOAT, {OP_A(inst), OP_A(inst)}});
-                else if (float(*k) == -1.0f) // a * -1.0 = -a
-                    replace(function, block, index, {IrCmd::UNM_FLOAT, {OP_A(inst)}});
-                else
-                    state.substituteOrRecord(inst, index);
-            }
-            else
-                state.substituteOrRecord(inst, index);
-        }
+
+        state.substituteOrRecord(inst, index);
         break;
     case IrCmd::DIV_FLOAT:
-        if (FFlag::LuauCodegenSubstituteReplacements)
+        if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
         {
-            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
+            if (float(*k) == 1.0) // a / 1.0 = a
             {
-                if (float(*k) == 1.0) // a / 1.0 = a
-                {
-                    substitute(function, inst, OP_A(inst));
-                    break;
-                }
-
-                if (float(*k) == -1.0) // a / -1.0 = -a
-                    replace(function, block, index, {IrCmd::UNM_FLOAT, {OP_A(inst)}});
-                else if (int exp = 0; frexpf(float(*k), &exp) == 0.5f && exp >= -1000 && exp <= 1000) // a / 2^k = a * 2^-k
-                    replace(function, block, index, {IrCmd::MUL_FLOAT, {OP_A(inst), build.constDouble(1.0f / float(*k))}});
+                substitute(function, inst, OP_A(inst));
+                break;
             }
 
-            state.substituteOrRecord(inst, index);
+            if (float(*k) == -1.0) // a / -1.0 = -a
+                replace(function, block, index, {IrCmd::UNM_FLOAT, {OP_A(inst)}});
+            else if (int exp = 0; frexpf(float(*k), &exp) == 0.5f && exp >= -1000 && exp <= 1000) // a / 2^k = a * 2^-k
+                replace(function, block, index, {IrCmd::MUL_FLOAT, {OP_A(inst), build.constDouble(1.0f / float(*k))}});
         }
-        else
-        {
-            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
-            {
-                if (float(*k) == 1.0) // a / 1.0 = a
-                    substitute(function, inst, OP_A(inst));
-                else if (float(*k) == -1.0) // a / -1.0 = -a
-                    replace(function, block, index, {IrCmd::UNM_FLOAT, {OP_A(inst)}});
-                else if (int exp = 0; frexpf(float(*k), &exp) == 0.5f && exp >= -1000 && exp <= 1000) // a / 2^k = a * 2^-k
-                    replace(function, block, index, {IrCmd::MUL_FLOAT, {OP_A(inst), build.constDouble(1.0f / float(*k))}});
-                else
-                    state.substituteOrRecord(inst, index);
-            }
-            else
-                state.substituteOrRecord(inst, index);
-        }
+
+        state.substituteOrRecord(inst, index);
         break;
     case IrCmd::MIN_FLOAT:
     case IrCmd::MAX_FLOAT:
@@ -3019,24 +2967,13 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         // INT and UINT are stored in the same way and can be reinterpreted (constants are not and are handled in foldConstants)
         if (src && src->cmd == IrCmd::UINT_TO_NUM && OP_A(src).kind != IrOpKind::Constant)
         {
-            if (FFlag::LuauCodegenSubstituteReplacements)
+            if (IrInst* srcOfSrc = function.asInstOp(OP_A(src)); srcOfSrc && producesDirtyHighRegisterBits(srcOfSrc->cmd))
             {
-                if (IrInst* srcOfSrc = function.asInstOp(OP_A(src)); srcOfSrc && producesDirtyHighRegisterBits(srcOfSrc->cmd))
-                {
-                    replace(function, block, index, IrInst{IrCmd::TRUNCATE_UINT, {OP_A(src)}});
-                }
-                else
-                {
-                    substitute(function, inst, OP_A(src));
-                    break;
-                }
+                replace(function, block, index, IrInst{IrCmd::TRUNCATE_UINT, {OP_A(src)}});
             }
             else
             {
-                if (IrInst* srcOfSrc = function.asInstOp(OP_A(src)); srcOfSrc && producesDirtyHighRegisterBits(srcOfSrc->cmd))
-                    replace(function, block, index, IrInst{IrCmd::TRUNCATE_UINT, {OP_A(src)}});
-                else
-                    substitute(function, inst, OP_A(src));
+                substitute(function, inst, OP_A(src));
                 break;
             }
         }
@@ -3047,12 +2984,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::NUM_TO_INT64:
     {
         IrInst* src = function.asInstOp(OP_A(inst));
-
-        if (src && src->cmd == IrCmd::INT64_TO_NUM)
-        {
-            substitute(function, inst, OP_A(src));
-            break;
-        }
 
         if (src && src->cmd == IrCmd::ADD_NUM)
         {
@@ -3083,9 +3014,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             if (IrInst* srcOfSrc = function.asInstOp(OP_A(src)); srcOfSrc && producesDirtyHighRegisterBits(srcOfSrc->cmd))
             {
                 replace(function, block, index, IrInst{IrCmd::TRUNCATE_UINT, {OP_A(src)}});
-
-                if (FFlag::LuauCodegenSubstituteReplacements)
-                    state.substituteOrRecord(inst, index);
+                state.substituteOrRecord(inst, index);
             }
             else
             {
@@ -3113,25 +3042,16 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             {
                 // If we are converting an addition of two sources that were initially and UINT, we can instead add our value as UINT
                 replace(function, block, index, {IrCmd::ADD_INT, {OP_A(addSrc1), OP_A(addSrc2)}});
-
-                if (!FFlag::LuauCodegenSubstituteReplacements)
-                    break;
             }
             else if (addNum1 && safeIntegerConstant(*addNum1) && addSrc2 && addSrc2->cmd == IrCmd::UINT_TO_NUM)
             {
                 // If we are converting an addition of two sources that were initially and UINT, we can instead add our value as UINT
                 replace(function, block, index, {IrCmd::ADD_INT, {build.constInt(unsigned((long long)*addNum1)), OP_A(addSrc2)}});
-
-                if (!FFlag::LuauCodegenSubstituteReplacements)
-                    break;
             }
             else if (addSrc1 && addSrc1->cmd == IrCmd::UINT_TO_NUM && addNum2 && safeIntegerConstant(*addNum2))
             {
                 // If we are converting an addition of two sources that were initially and UINT, we can instead add our value as UINT
                 replace(function, block, index, {IrCmd::ADD_INT, {OP_A(addSrc1), build.constInt(unsigned((long long)*addNum2))}});
-
-                if (!FFlag::LuauCodegenSubstituteReplacements)
-                    break;
             }
         }
         else if (src && src->cmd == IrCmd::SUB_NUM)
@@ -3145,25 +3065,16 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             {
                 // If we are converting an addition of two sources that were initially and UINT, we can instead add our value as UINT
                 replace(function, block, index, {IrCmd::SUB_INT, {OP_A(addSrc1), OP_A(addSrc2)}});
-
-                if (!FFlag::LuauCodegenSubstituteReplacements)
-                    break;
             }
             else if (addNum1 && safeIntegerConstant(*addNum1) && addSrc2 && addSrc2->cmd == IrCmd::UINT_TO_NUM)
             {
                 // If we are converting an addition of two sources that were initially and UINT, we can instead add our value as UINT
                 replace(function, block, index, {IrCmd::SUB_INT, {build.constInt(unsigned((long long)*addNum1)), OP_A(addSrc2)}});
-
-                if (!FFlag::LuauCodegenSubstituteReplacements)
-                    break;
             }
             else if (addSrc1 && addSrc1->cmd == IrCmd::UINT_TO_NUM && addNum2 && safeIntegerConstant(*addNum2))
             {
                 // If we are converting an addition of two sources that were initially and UINT, we can instead add our value as UINT
                 replace(function, block, index, {IrCmd::SUB_INT, {OP_A(addSrc1), build.constInt(unsigned((long long)*addNum2))}});
-
-                if (!FFlag::LuauCodegenSubstituteReplacements)
-                    break;
             }
         }
 
@@ -3182,38 +3093,19 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         state.substituteOrRecord(inst, index);
         break;
     case IrCmd::NUM_TO_FLOAT:
-        if (FFlag::LuauCodegenSubstituteReplacements)
+        if (IrInst* src = function.asInstOp(OP_A(inst)))
         {
-            if (IrInst* src = function.asInstOp(OP_A(inst)))
+            if (src->cmd == IrCmd::FLOAT_TO_NUM)
             {
-                if (src->cmd == IrCmd::FLOAT_TO_NUM)
-                {
-                    substitute(function, inst, OP_A(src)); // Skip float->double->float conversion: NUM_TO_FLOAT(FLOAT_TO_NUM(value)) => value
-                    break;
-                }
-
-                if (src->cmd == IrCmd::UINT_TO_NUM)
-                    replace(function, block, index, IrInst{IrCmd::UINT_TO_FLOAT, {OP_A(src)}});
+                substitute(function, inst, OP_A(src)); // Skip float->double->float conversion: NUM_TO_FLOAT(FLOAT_TO_NUM(value)) => value
+                break;
             }
 
-            state.substituteOrRecord(inst, index);
+            if (src->cmd == IrCmd::UINT_TO_NUM)
+                replace(function, block, index, IrInst{IrCmd::UINT_TO_FLOAT, {OP_A(src)}});
         }
-        else
-        {
-            if (IrInst* src = function.asInstOp(OP_A(inst)))
-            {
-                if (src->cmd == IrCmd::FLOAT_TO_NUM)
-                    substitute(function, inst, OP_A(src)); // Skip float->double->float conversion: NUM_TO_FLOAT(FLOAT_TO_NUM(value)) => value
-                else if (src->cmd == IrCmd::UINT_TO_NUM)
-                    replace(function, block, index, IrInst{IrCmd::UINT_TO_FLOAT, {OP_A(src)}});
-                else
-                    state.substituteOrRecord(inst, index);
-            }
-            else
-            {
-                state.substituteOrRecord(inst, index);
-            }
-        }
+
+        state.substituteOrRecord(inst, index);
         break;
     case IrCmd::CHECK_ARRAY_SIZE:
     {
@@ -3308,7 +3200,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::MUL_VEC:
     case IrCmd::DIV_VEC:
     case IrCmd::IDIV_VEC:
-    case IrCmd::DOT_VEC:
     case IrCmd::MIN_VEC:
     case IrCmd::MAX_VEC:
         if (IrInst* a = function.asInstOp(OP_A(inst)); a && a->cmd == IrCmd::TAG_VECTOR)
@@ -3316,6 +3207,19 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
 
         if (IrInst* b = function.asInstOp(OP_B(inst)); b && b->cmd == IrCmd::TAG_VECTOR)
             replace(function, OP_B(inst), OP_A(b));
+
+        state.substituteOrRecord(inst, index);
+        break;
+
+    case IrCmd::DOT_VEC:
+        if (!FFlag::LuauCodegenMultiLaneDot || function.intOp(OP_C(inst)) == 3)
+        {
+            if (IrInst* a = function.asInstOp(OP_A(inst)); a && a->cmd == IrCmd::TAG_VECTOR)
+                replace(function, OP_A(inst), OP_A(a));
+
+            if (IrInst* b = function.asInstOp(OP_B(inst)); b && b->cmd == IrCmd::TAG_VECTOR)
+                replace(function, OP_B(inst), OP_A(b));
+        }
 
         state.substituteOrRecord(inst, index);
         break;
@@ -3335,9 +3239,45 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         state.substituteOrRecord(inst, index);
         break;
 
+    case IrCmd::UNTAG_VECTOR:
+        if (IrInst* a = function.asInstOp(OP_A(inst)); a && a->cmd == IrCmd::UNTAG_VECTOR)
+            substitute(function, inst, OP_A(inst));
+        else
+            state.substituteOrRecord(inst, index);
+        break;
+
     case IrCmd::INVOKE_LIBM:
         state.substituteOrRecord(inst, index);
         break;
+
+    case IrCmd::MARK_USED:
+    {
+        if (FFlag::LuauCodegenMarkUsed)
+        {
+            int startReg = vmRegOp(OP_A(inst));
+            int count = function.intOp(OP_B(inst));
+
+            int end = count == -1 ? state.maxReg : std::min(startReg + count - 1, state.maxReg);
+
+            for (int i = startReg; i <= end; i++)
+                state.markedDead.reset(i);
+        }
+        break;
+    }
+    case IrCmd::MARK_DEAD:
+    {
+        if (FFlag::LuauCodegenMarkUsed)
+        {
+            int startReg = vmRegOp(OP_A(inst));
+            int count = function.intOp(OP_B(inst));
+
+            int end = count == -1 ? state.maxReg : std::min(startReg + count - 1, state.maxReg);
+
+            for (int i = startReg; i <= end; i++)
+                state.markedDead.set(i);
+        }
+        break;
+    }
 
     case IrCmd::CHECK_NODE_NO_NEXT:
     case IrCmd::CHECK_NODE_VALUE:
@@ -3348,8 +3288,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::CLOSE_UPVALS: // Doesn't change memory that we track
     case IrCmd::CAPTURE:
     case IrCmd::SUBSTITUTE:
-    case IrCmd::MARK_USED:
-    case IrCmd::MARK_DEAD:
     case IrCmd::ADJUST_STACK_TO_REG: // Changes stack top, but not the values
     case IrCmd::ADJUST_STACK_TO_TOP: // Changes stack top, but not the values
     case IrCmd::CHECK_FASTCALL_RES:  // Changes stack top, but not the values
@@ -3393,6 +3331,9 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
 
         state.saveTag(OP_A(inst), LUA_TNUMBER);
         break;
+    case IrCmd::CONSTRUCT:
+        state.invalidate(OP_A(inst));
+        break;
     case IrCmd::GET_TABLE:
         state.invalidate(OP_A(inst));
         state.invalidateUserCall();
@@ -3415,6 +3356,8 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
     case IrCmd::INTERRUPT:
         // While interrupt can observe state and yield/error, interrupt handlers must never change state
+        break;
+    case IrCmd::UPDATE_COUNTERS:
         break;
     case IrCmd::SETLIST:
         // Find array size information through the pointer stored in the 'B' VM register
@@ -3587,6 +3530,31 @@ static void snapshotFallbackEntryTags(IrFunction& function, IrInst& inst, ConstP
     );
 }
 
+static void invalidateFallbackEntryTags(IrFunction& function, IrInst& inst)
+{
+    visitArguments(
+        inst,
+        [&](IrOp op)
+        {
+            if (op.kind != IrOpKind::Block)
+                return;
+
+            const IrBlock& block = function.blockOp(op);
+
+            if (block.kind != IrBlockKind::Fallback)
+                return;
+
+            uint32_t blockIdx = function.getBlockIndex(block);
+            std::vector<uint8_t>& tags = function.fallbackEntryTags[blockIdx];
+
+            if (tags.empty())
+                tags.push_back(kUnknownTag);
+            else
+                tags.assign(tags.size(), kUnknownTag);
+        }
+    );
+}
+
 static void constPropInBlock(IrBuilder& build, IrBlock& block, ConstPropState& state)
 {
     IrFunction& function = build.function;
@@ -3604,7 +3572,17 @@ static void constPropInBlock(IrBuilder& build, IrBlock& block, ConstPropState& s
 
         foldConstants(build, function, block, index);
 
-        if (FFlag::LuauCodegenPropagateFallbackTags && !isPseudo(inst.cmd))
+        // If limits have been reached, substitutions and folds still apply
+        if (state.reachedLimits)
+        {
+            // Fallback entry data is no longer available
+            if (!isPseudo(inst.cmd))
+                invalidateFallbackEntryTags(function, inst);
+
+            continue;
+        }
+
+        if (!isPseudo(inst.cmd))
             snapshotFallbackEntryTags(function, inst, state);
 
         constPropInInst(state, build, function, block, inst, index);
@@ -3646,6 +3624,9 @@ static void constPropInBlockChain(IrBuilder& build, std::vector<uint8_t>& visite
         // We force that by giving all blocks the same sorting key, but consecutive chain keys
         block->sortkey = startSortkey;
         block->chainkey = chainPos++;
+
+        if (state.reachedLimits)
+            break;
 
         IrInst& termInst = function.instructions[block->finish];
 
@@ -3717,14 +3698,19 @@ static void constPropInFallback(IrBuilder& build, std::vector<uint8_t>& visited,
 
 static bool includeBlockInLinearPath(IrFunction& function, const IrBlock& block)
 {
-    CODEGEN_ASSERT(FFlag::LuauCodegenLinearNoCall);
-
     for (uint32_t index = block.start; index <= block.finish; index++)
     {
         const IrInst& inst = function.instructions[index];
 
         // Call cannot return to the linear block upon completion, so it cannot be included in a linear path clone
         if (inst.cmd == IrCmd::CALL)
+            return false;
+
+        // Same rule applies to fast pcall path as it acts as a call
+        if (inst.cmd == IrCmd::INVOKE_FASTPCALL)
+            return false;
+
+        if (FFlag::LuauCodegenUserdataDirect && inst.cmd == IrCmd::INVOKE_NAMECALL)
             return false;
     }
 
@@ -3769,11 +3755,7 @@ static std::vector<uint32_t> collectDirectBlockJumpPath(IrFunction& function, st
 
                     visited[targetIdx] = true;
 
-                    if (FFlag::LuauCodegenLinearNoCall)
-                        chain.push_back(targetIdx);
-                    else
-                        path.push_back(targetIdx);
-
+                    chain.push_back(targetIdx);
                     nextBlock = &target;
 
                     for (;;)
@@ -3784,11 +3766,7 @@ static std::vector<uint32_t> collectDirectBlockJumpPath(IrFunction& function, st
 
                             visited[nextInChainIdx] = true;
 
-                            if (FFlag::LuauCodegenLinearNoCall)
-                                chain.push_back(nextInChainIdx);
-                            else
-                                path.push_back(nextInChainIdx);
-
+                            chain.push_back(nextInChainIdx);
                             nextBlock = nextInChain;
                         }
                         else
@@ -3798,22 +3776,19 @@ static std::vector<uint32_t> collectDirectBlockJumpPath(IrFunction& function, st
                     }
 
                     // Check that the block chain is valid to include in the linear path
-                    if (FFlag::LuauCodegenLinearNoCall)
-                    {
-                        bool allValidForInclusion = std::all_of(
-                            chain.begin(),
-                            chain.end(),
-                            [&](uint32_t blockIdx)
-                            {
-                                return includeBlockInLinearPath(function, function.blocks[blockIdx]);
-                            }
-                        );
+                    bool allValidForInclusion = std::all_of(
+                        chain.begin(),
+                        chain.end(),
+                        [&](uint32_t blockIdx)
+                        {
+                            return includeBlockInLinearPath(function, function.blocks[blockIdx]);
+                        }
+                    );
 
-                        if (!allValidForInclusion)
-                            break;
+                    if (!allValidForInclusion)
+                        break;
 
-                        path.insert(path.end(), chain.begin(), chain.end());
-                    }
+                    path.insert(path.end(), chain.begin(), chain.end());
                 }
             }
         }
@@ -3863,6 +3838,9 @@ static void tryCreateLinearBlock(IrBuilder& build, std::vector<uint8_t>& visited
     setupBlockEntryState(build, function, startingBlock, state);
 
     constPropInBlock(build, startingBlock, state);
+
+    if (state.reachedLimits)
+        return;
 
     // Verify that target hasn't changed
     if (startingBlock.finish != termInstIdx || OP_A(function.instructions[termInstIdx]).index != targetBlockIdx)
@@ -3952,29 +3930,20 @@ void constPropInBlockChains(IrBuilder& build)
     std::vector<uint8_t> visited(function.blocks.size(), false);
 
     function.blockExitTags.resize(function.blocks.size());
-
-    if (FFlag::LuauCodegenPropagateFallbackTags)
-        function.fallbackEntryTags.resize(function.blocks.size());
+    function.fallbackEntryTags.resize(function.blocks.size());
 
     for (IrBlock& block : function.blocks)
     {
-        if ((!FFlag::LuauCodegenPropagateFallbackTags && block.kind == IrBlockKind::Fallback) || block.kind == IrBlockKind::Dead)
+        if (block.kind == IrBlockKind::Dead)
             continue;
 
         if (visited[function.getBlockIndex(block)])
             continue;
 
-        if (FFlag::LuauCodegenPropagateFallbackTags)
-        {
-            if (block.kind == IrBlockKind::Fallback)
-                constPropInFallback(build, visited, block, state);
-            else
-                constPropInBlockChain(build, visited, &block, state);
-        }
+        if (block.kind == IrBlockKind::Fallback)
+            constPropInFallback(build, visited, block, state);
         else
-        {
             constPropInBlockChain(build, visited, &block, state);
-        }
     }
 }
 

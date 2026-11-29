@@ -13,7 +13,6 @@
 #include <string>
 #include <vector>
 
-LUAU_FASTFLAG(LuauIntegerType2)
 
 struct Completion
 {
@@ -419,7 +418,7 @@ TEST_SUITE_BEGIN("RegressionTests");
 
 TEST_CASE_FIXTURE(ReplFixture, "InfiniteRecursion")
 {
-    // If the infinite recrusion is not caught, test will fail
+    // If the infinite recursion is not caught, test will fail
     runCode(L, R"(
 local NewProxyOne = newproxy(true)
 local MetaTableOne = getmetatable(NewProxyOne)

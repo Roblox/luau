@@ -5,14 +5,13 @@
 #include "lstate.h"
 #include "lmem.h"
 #include "lgc.h"
+#include "lvm.h"
 
-LUAU_FASTFLAG(LuauCIProto)
-LUAU_FASTFLAG(LuauManagedDebugNames)
 LUAU_FASTINTVARIABLE(LuauInlineHitsThreshold, 32)
 
 Proto* luaF_newproto(lua_State* L)
 {
-    Proto* f = luaM_newgco(L, Proto, sizeof(Proto), L->activememcat);
+    Proto* f = luaM_newgco(L, Proto, sizeof(Proto), L->activememcat, LUA_TPROTO);
 
     luaC_init(L, f, LUA_TPROTO);
 
@@ -29,6 +28,8 @@ Proto* luaF_newproto(lua_State* L)
 
     f->execdata = NULL;
     f->exectarget = 0;
+    f->execcount = 0;
+    f->execflags = 0;
 
     f->lineinfo = NULL;
     f->abslineinfo = NULL;
@@ -62,13 +63,90 @@ Proto* luaF_newproto(lua_State* L)
     f->optimized = nullptr;
     f->deoptimized = nullptr;
     f->cost = 0;
+    f->lazychunk = nullptr;
 
     return f;
 }
 
+template<typename T>
+static T* copyArray(lua_State* L, const T* source, int size, uint8_t memcat)
+{
+    T* result = luaM_newarray(L, size, T, memcat);
+
+    if (size != 0)
+        memcpy(result, source, size * sizeof(T));
+
+    return result;
+}
+
+Proto* luaF_cloneproto(lua_State* L, Proto* source)
+{
+    Proto* p = luaF_newproto(L);
+    uint8_t memcat = p->memcat;
+
+    p->debugname = source->debugname;
+    p->maxstacksize = source->maxstacksize;
+    p->numparams = source->numparams;
+    p->nups = source->nups;
+    p->is_vararg = source->is_vararg;
+    p->flags = source->flags;
+    p->gclist = nullptr;
+    p->funid = source->funid;
+    p->userdata = source->userdata;
+    p->source = source->source;
+    p->linedefined = source->linedefined;
+    p->cost = source->cost;
+    p->execflags = source->execflags;
+    p->bytecodeid = source->bytecodeid;
+
+    p->k = copyArray<TValue>(L, source->k, source->sizek, memcat);
+    p->sizek = source->sizek;
+
+    p->code = copyArray<Instruction>(L, source->code, source->sizecode, memcat);
+    p->sizecode = source->sizecode;
+    p->codeentry = p->code;
+
+    p->p = copyArray<Proto*>(L, source->p, source->sizep, memcat);
+    p->sizep = source->sizep;
+
+    if (source->lineinfo)
+    {
+        int absoffset = (source->sizecode + 3) & ~3;
+
+        p->lineinfo = copyArray<uint8_t>(L, source->lineinfo, source->sizelineinfo, memcat);
+        p->abslineinfo = (int*)(p->lineinfo + absoffset);
+    }
+
+    p->sizelineinfo = source->sizelineinfo;
+    p->linegaplog2 = source->linegaplog2;
+
+    p->locvars = copyArray<LocVar>(L, source->locvars, source->sizelocvars, memcat);
+    p->sizelocvars = source->sizelocvars;
+
+    p->upvalues = copyArray<TString*>(L, source->upvalues, source->sizeupvalues, memcat);
+    p->sizeupvalues = source->sizeupvalues;
+
+    if (source->debuginsn)
+        p->debuginsn = copyArray<uint8_t>(L, source->debuginsn, source->sizecode, memcat);
+
+    if (source->typeinfo)
+    {
+        p->typeinfo = copyArray<uint8_t>(L, source->typeinfo, source->sizetypeinfo, memcat);
+        p->sizetypeinfo = source->sizetypeinfo;
+    }
+
+    if (source->feedbackvec)
+    {
+        p->feedbackvec = copyArray<FeedbackVectorSlot>(L, source->feedbackvec, int(source->feedbackvecsize), memcat);
+        p->feedbackvecsize = source->feedbackvecsize;
+    }
+
+    return p;
+}
+
 Closure* luaF_newLclosure(lua_State* L, int nelems, LuaTable* e, Proto* p)
 {
-    Closure* c = luaM_newgco(L, Closure, sizeLclosure(nelems), L->activememcat);
+    Closure* c = luaM_newgco(L, Closure, sizeLclosure(nelems), L->activememcat, LUA_TFUNCTION);
     luaC_init(L, c, LUA_TFUNCTION);
     c->isC = 0;
     c->env = e;
@@ -83,7 +161,7 @@ Closure* luaF_newLclosure(lua_State* L, int nelems, LuaTable* e, Proto* p)
 
 Closure* luaF_newCclosure(lua_State* L, int nelems, LuaTable* e)
 {
-    Closure* c = luaM_newgco(L, Closure, sizeCclosure(nelems), L->activememcat);
+    Closure* c = luaM_newgco(L, Closure, sizeCclosure(nelems), L->activememcat, LUA_TFUNCTION);
     luaC_init(L, c, LUA_TFUNCTION);
     c->isC = 1;
     c->env = e;
@@ -93,7 +171,6 @@ Closure* luaF_newCclosure(lua_State* L, int nelems, LuaTable* e)
     c->c.f = NULL;
     c->c.cont = NULL;
     c->c.debugname = NULL;
-    c->c.debugname_DEPRECATED = NULL;
 
     return c;
 }
@@ -116,7 +193,7 @@ UpVal* luaF_findupval(lua_State* L, StkId level)
     LUAU_ASSERT(L->isactive);
     LUAU_ASSERT(!isblack(obj2gco(L))); // we don't use luaC_threadbarrier because active threads never turn black
 
-    UpVal* uv = luaM_newgco(L, UpVal, sizeof(UpVal), L->activememcat); // not found: create a new one
+    UpVal* uv = luaM_newgco(L, UpVal, sizeof(UpVal), L->activememcat, LUA_TUPVAL); // not found: create a new one
     luaC_init(L, uv, LUA_TUPVAL);
     uv->markedopen = 0;
     uv->v = level; // current value lives in the stack
@@ -174,7 +251,11 @@ void luaF_closeupval(lua_State* L, UpVal* uv, bool dead)
 
 void luaF_freeproto(lua_State* L, Proto* f, lua_Page* page)
 {
-    luaM_freearray(L, f->code, f->sizecode, Instruction, f->memcat);
+    // a lazy-load stub's code is a static instruction
+    if (f->lazychunk)
+        luaV_releaselazychunk(L, f->lazychunk);
+    else
+        luaM_freearray(L, f->code, f->sizecode, Instruction, f->memcat);
     luaM_freearray(L, f->p, f->sizep, Proto*, f->memcat);
     luaM_freearray(L, f->k, f->sizek, TValue, f->memcat);
     if (f->lineinfo)

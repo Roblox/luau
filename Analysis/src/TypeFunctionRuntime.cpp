@@ -8,7 +8,7 @@
 #include "Luau/BytecodeBuilder.h"
 #include "Luau/ParseResult.h"
 #include "Luau/Compiler.h"
-#include "Luau/DenseHash2.h"
+#include "Luau/DenseHash.h"
 #include "Luau/StringUtils.h"
 #include "Luau/Type.h"
 #include "Luau/TypeFunction.h"
@@ -23,16 +23,9 @@
 #include <set>
 #include <vector>
 
-LUAU_DYNAMIC_FASTINT(LuauTypeFunctionSerdeIterationLimit)
-LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTINTVARIABLE(DebugLuauTypeFunctionRuntimeHeapLimit, 0)
 
-LUAU_FASTFLAGVARIABLE(LuauTypeFunctionSupportsFrozen)
-LUAU_FASTFLAGVARIABLE(LuauTypeFunctionStructuredErrors)
-LUAU_FASTFLAGVARIABLE(LuauTypeFunctionSerializeArgNames)
-LUAU_FASTFLAGVARIABLE(LuauUdtfErrorHandling)
-LUAU_FASTFLAGVARIABLE(LuauUdtfCreateSingletonFixErrorMessage)
-LUAU_FASTFLAGVARIABLE(LuauUdtfTypeUseTaggedMetatable)
-LUAU_FASTFLAGVARIABLE(LuauUdtfTypeToStringMetamethod)
+LUAU_DYNAMIC_FASTINT(LuauTypeFunctionSerdeIterationLimit)
 
 namespace Luau
 {
@@ -56,7 +49,16 @@ TypeFunctionRuntime::TypeFunctionRuntime(NotNull<InternalErrorReporter> ice, Not
 {
 }
 
-TypeFunctionRuntime::~TypeFunctionRuntime() {}
+TypeFunctionRuntime::~TypeFunctionRuntime()
+{
+    if (FInt::DebugLuauTypeFunctionRuntimeHeapLimit > 0)
+    {
+        // state depends on heapSize not being free'd first, so ensure the
+        // correct order here.
+        state.reset();
+        heapSize.reset();
+    }
+}
 
 std::optional<std::string> TypeFunctionRuntime::registerFunction_DEPRECATED(AstStatTypeFunction* function)
 {
@@ -122,8 +124,11 @@ std::optional<std::string> TypeFunctionRuntime::registerFunction_DEPRECATED(AstS
     lua_setreadonly(L, -1, true);
     lua_pop(L, 1);
 
+    std::string chunkName = name.value;
+    chunkName.insert(0, "="); // in error messages, replaces the source location being `[string "name"]` with just `name`
+
     // Load bytecode into Luau state
-    if (auto error = checkResultForError_DEPRECATED(L, name.value, luau_load(L, name.value, bytecode.data(), bytecode.size(), 0)))
+    if (auto error = checkResultForError_DEPRECATED(L, name.value, luau_load(L, chunkName.c_str(), bytecode.data(), bytecode.size(), 0)))
         return error;
 
     // Execute the global function which should return our user-defined type function
@@ -208,8 +213,11 @@ std::optional<TypeFunctionError> TypeFunctionRuntime::registerFunction(AstStatTy
     lua_setreadonly(L, -1, true);
     lua_pop(L, 1);
 
+    std::string chunkName = name.value;
+    chunkName.insert(0, "="); // in error messages, replaces the source location being `[string "name"]` with just `name`
+
     // Load bytecode into Luau state
-    if (auto error = checkResultForError(L, name.value, luau_load(L, name.value, bytecode.data(), bytecode.size(), 0)))
+    if (auto error = checkResultForError(L, name.value, luau_load(L, chunkName.c_str(), bytecode.data(), bytecode.size(), 0)))
         return error;
 
     // Execute the global function which should return our user-defined type function
@@ -235,7 +243,16 @@ void TypeFunctionRuntime::prepareState()
     if (state)
         return;
 
-    state = StateRef(lua_newstate(typeFunctionAlloc, nullptr), lua_close);
+    if (FInt::DebugLuauTypeFunctionRuntimeHeapLimit > 0)
+    {
+        // Create a unique pointer so that the pointer given to the runtime
+        // is stable.
+        heapSize = std::make_unique<size_t>(0);
+        state = StateRef{lua_newstate(typeFunctionAllocWithLimit, heapSize.get()), lua_close};
+    }
+    else
+        state = StateRef(lua_newstate(typeFunctionAlloc, nullptr), lua_close);
+
     lua_State* L = state.get();
 
     lua_setthreaddata(L, this);
@@ -251,6 +268,19 @@ void TypeFunctionRuntime::prepareState()
 }
 
 constexpr int kTypeUserdataTag = 42;
+
+void* typeFunctionAllocWithLimit(void* ud, void* ptr, size_t osize, size_t nsize)
+{
+    size_t* heapSize = static_cast<size_t*>(ud);
+
+    if ((*heapSize) - osize + nsize > size_t(FInt::DebugLuauTypeFunctionRuntimeHeapLimit))
+        return nullptr;
+
+    (*heapSize) -= osize;
+    (*heapSize) += nsize;
+
+    return typeFunctionAlloc(ud, ptr, osize, nsize);
+}
 
 void* typeFunctionAlloc(void* ud, void* ptr, size_t osize, size_t nsize)
 {
@@ -312,9 +342,9 @@ std::optional<TypeFunctionError> checkResultForError(lua_State* L, const char* t
                 Location{}, RuntimeError{format("'%s' type function errored at runtime: %s", typeFunctionName, lua_tostring(L, -1))}
             };
 
+        const char* tname = luaL_typename(L, -1);
         return TypeFunctionError{
-            Location{},
-            RuntimeError{format("'%s' type function errored at runtime: raised an error of type %s", typeFunctionName, lua_typename(L, -1))}
+            Location{}, RuntimeError{format("'%s' type function errored at runtime: raised an error of type %s", typeFunctionName, tname)}
         };
     }
 }
@@ -340,21 +370,8 @@ void pushType(lua_State* L, TypeFunctionTypeId type)
 {
     luaL_checkstack(L, 2, "allocating type");
 
-    if (FFlag::LuauUdtfTypeUseTaggedMetatable)
-    {
-        TypeFunctionTypeId* ptr =
-            static_cast<TypeFunctionTypeId*>(lua_newuserdatataggedwithmetatable(L, sizeof(TypeFunctionTypeId), kTypeUserdataTag));
-        *ptr = type;
-    }
-    else
-    {
-        TypeFunctionTypeId* ptr = static_cast<TypeFunctionTypeId*>(lua_newuserdatatagged(L, sizeof(TypeFunctionTypeId), kTypeUserdataTag));
-        *ptr = type;
-
-        // set the new userdata's metatable to type metatable
-        luaL_getmetatable(L, "type");
-        lua_setmetatable(L, -2);
-    }
+    TypeFunctionTypeId* ptr = static_cast<TypeFunctionTypeId*>(lua_newuserdatataggedwithmetatable(L, sizeof(TypeFunctionTypeId), kTypeUserdataTag));
+    *ptr = type;
 }
 
 // Pushes a new type userdata onto the stack
@@ -363,23 +380,9 @@ void allocTypeUserData(lua_State* L, TypeFunctionTypeVariant type, bool frozen)
     luaL_checkstack(L, 2, "allocating type");
 
     // allocate a new type userdata
-    if (FFlag::LuauUdtfTypeUseTaggedMetatable)
-    {
-        TypeFunctionTypeId* ptr =
-            static_cast<TypeFunctionTypeId*>(lua_newuserdatataggedwithmetatable(L, sizeof(TypeFunctionTypeId), kTypeUserdataTag));
-        *ptr = allocateTypeFunctionType(L, std::move(type));
-        const_cast<TypeFunctionType*>(*ptr)->frozen = frozen;
-    }
-    else
-    {
-        TypeFunctionTypeId* ptr = static_cast<TypeFunctionTypeId*>(lua_newuserdatatagged(L, sizeof(TypeFunctionTypeId), kTypeUserdataTag));
-        *ptr = allocateTypeFunctionType(L, std::move(type));
-        const_cast<TypeFunctionType*>(*ptr)->frozen = frozen;
-
-        // set the new userdata's metatable to type metatable
-        luaL_getmetatable(L, "type");
-        lua_setmetatable(L, -2);
-    }
+    TypeFunctionTypeId* ptr = static_cast<TypeFunctionTypeId*>(lua_newuserdatataggedwithmetatable(L, sizeof(TypeFunctionTypeId), kTypeUserdataTag));
+    *ptr = allocateTypeFunctionType(L, std::move(type));
+    const_cast<TypeFunctionType*>(*ptr)->frozen = frozen;
 }
 
 void deallocTypeUserData(lua_State* L, void* data)
@@ -389,25 +392,12 @@ void deallocTypeUserData(lua_State* L, void* data)
 
 bool isTypeUserData(lua_State* L, int idx)
 {
-    if (!FFlag::LuauUdtfTypeUseTaggedMetatable && !lua_isuserdata(L, idx))
-        return false;
-
     return lua_touserdatatagged(L, idx, kTypeUserdataTag) != nullptr;
 }
 
 TypeFunctionTypeId getTypeUserData(lua_State* L, int idx)
 {
-    if (FFlag::LuauUdtfTypeUseTaggedMetatable)
-    {
-        return *static_cast<TypeFunctionTypeId*>(luaL_checkudatatagged(L, idx, kTypeUserdataTag));
-    }
-    else
-    {
-        if (auto typ = static_cast<TypeFunctionTypeId*>(lua_touserdatatagged(L, idx, kTypeUserdataTag)))
-            return *typ;
-
-        luaL_typeerrorL(L, idx, "type");
-    }
+    return *static_cast<TypeFunctionTypeId*>(luaL_checkudatatagged(L, idx, kTypeUserdataTag));
 }
 
 std::optional<TypeFunctionTypeId> optionalTypeUserData(lua_State* L, int idx)
@@ -427,8 +417,6 @@ static std::string getTag(lua_State* L, TypeFunctionTypeId ty)
         return "boolean";
     else if (auto n = get<TypeFunctionPrimitiveType>(ty); n && n->type == TypeFunctionPrimitiveType::Type::Number)
         return "number";
-    else if (auto n = get<TypeFunctionPrimitiveType>(ty); n && (FFlag::LuauIntegerType2 && (n->type == TypeFunctionPrimitiveType::Type::Integer)))
-        return "integer";
     else if (auto s = get<TypeFunctionPrimitiveType>(ty); s && s->type == TypeFunctionPrimitiveType::Type::String)
         return "string";
     else if (auto s = get<TypeFunctionPrimitiveType>(ty); s && s->type == TypeFunctionPrimitiveType::Type::Thread)
@@ -507,15 +495,6 @@ static int createNumber(lua_State* L)
     return 1;
 }
 
-// Luau: `type.integer`
-// Returns the type instance representing integer
-static int createInteger(lua_State* L)
-{
-    allocTypeUserData(L, TypeFunctionPrimitiveType{TypeFunctionPrimitiveType::Integer});
-
-    return 1;
-}
-
 // Luau: `type.string`
 // Returns the type instance representing string
 static int createString(lua_State* L)
@@ -569,10 +548,7 @@ static int createSingleton(lua_State* L)
         return 1;
     }
 
-    if (FFlag::LuauUdtfCreateSingletonFixErrorMessage)
-        luaL_error(L, "types.singleton: can't create a singleton from a %s", luaL_typename(L, 1));
-    else
-        luaL_error(L, "types.singleton: can't create singleton from `%s` type", lua_typename(L, 1));
+    luaL_error(L, "types.singleton: can't create a singleton from a %s", luaL_typename(L, 1));
 }
 
 // Luau: `types.generic(name: string, ispack: boolean?) -> type
@@ -799,7 +775,7 @@ static int getNegatedValue(lua_State* L)
     return 1;
 }
 
-// Luau: `types.newtable(props: {[type]: type | { read: type, write: type }}?, indexer: {index: type, readresult: type, writeresult: type}?,
+// Luau: `types.newtable(props: {[type]: type | { read: type, write: type }}?, indexer: {index: type, readresult: type, writeresult: type?}?,
 // metatable: type?) -> type` Returns the type instance representing table
 static int createTable(lua_State* L)
 {
@@ -892,7 +868,7 @@ static int setTableProp(lua_State* L)
     if (!tftt)
         luaL_error(L, "type.setproperty: expected self to be a table, but got %s instead", getTag(L, self).c_str());
 
-    if (FFlag::LuauTypeFunctionSupportsFrozen && self->frozen)
+    if (self->frozen)
         luaL_error(L, "type.setproperty: cannot be called to mutate a frozen type, use `types.copy` to make a copy");
 
     TypeFunctionTypeId key = getTypeUserData(L, 2);
@@ -929,7 +905,7 @@ static int setReadTableProp(lua_State* L)
     if (!tftt)
         luaL_error(L, "type.setreadproperty: expected self to be a table, but got %s instead", getTag(L, self).c_str());
 
-    if (FFlag::LuauTypeFunctionSupportsFrozen && self->frozen)
+    if (self->frozen)
         luaL_error(L, "type.setreadproperty: cannot be called to mutate a frozen type, use `types.copy` to make a copy");
 
     TypeFunctionTypeId key = getTypeUserData(L, 2);
@@ -977,7 +953,7 @@ static int setWriteTableProp(lua_State* L)
     if (!tftt)
         luaL_error(L, "type.setwriteproperty: expected self to be a table, but got %s instead", getTag(L, self).c_str());
 
-    if (FFlag::LuauTypeFunctionSupportsFrozen && self->frozen)
+    if (self->frozen)
         luaL_error(L, "type.setwriteproperty: cannot be called to mutate a frozen type, use `types.copy` to make a copy");
 
     TypeFunctionTypeId key = getTypeUserData(L, 2);
@@ -1101,7 +1077,7 @@ static int setTableIndexer(lua_State* L)
     if (!tftt)
         luaL_error(L, "type.setindexer: expected self to be either a table, but got %s instead", getTag(L, self).c_str());
 
-    if (FFlag::LuauTypeFunctionSupportsFrozen && self->frozen)
+    if (self->frozen)
         luaL_error(L, "type.setindexer: cannot be called to mutate a frozen type, use `types.copy` to make a copy");
 
     TypeFunctionTypeId key = getTypeUserData(L, 2);
@@ -1145,7 +1121,7 @@ static int setTableMetatable(lua_State* L)
     if (!tftt)
         luaL_error(L, "type.setmetatable: expected self to be a table, but got %s instead", getTag(L, self).c_str());
 
-    if (FFlag::LuauTypeFunctionSupportsFrozen && self->frozen)
+    if (self->frozen)
         luaL_error(L, "type.setmetatable: cannot be called to mutate a frozen type, use `types.copy` to make a copy");
 
     TypeFunctionTypeId arg = getTypeUserData(L, 2);
@@ -1379,7 +1355,7 @@ static int setFunctionParameters(lua_State* L)
     if (!tfft)
         luaL_error(L, "type.setparameters: expected self to be a function, but got %s instead", getTag(L, self).c_str());
 
-    if (FFlag::LuauTypeFunctionSupportsFrozen && self->frozen)
+    if (self->frozen)
         luaL_error(L, "type.setparameters: cannot be called to mutate a frozen type, use `types.copy` to make a copy");
 
     tfft->argTypes = getTypePack(L, 2, 3);
@@ -1418,7 +1394,7 @@ static int setFunctionReturns(lua_State* L)
     if (!tfft)
         luaL_error(L, "type.setreturns: expected self to be a function, but got %s instead", getTag(L, self).c_str());
 
-    if (FFlag::LuauTypeFunctionSupportsFrozen && self->frozen)
+    if (self->frozen)
         luaL_error(L, "type.setreturns: cannot be called to mutate a frozen type, use `types.copy` to make a copy");
 
     tfft->retTypes = getTypePack(L, 2, 3);
@@ -1452,7 +1428,7 @@ static int setFunctionGenerics(lua_State* L)
     if (!tfft)
         luaL_error(L, "type.setgenerics: expected self to be a function, but got %s instead", getTag(L, self).c_str());
 
-    if (FFlag::LuauTypeFunctionSupportsFrozen && self->frozen)
+    if (self->frozen)
         luaL_error(L, "type.setgenerics: cannot be called to mutate a frozen type, use `types.copy` to make a copy");
 
     int argumentCount = lua_gettop(L);
@@ -1853,11 +1829,11 @@ static int isSubtypeOf(lua_State* L)
     NotNull<TypeFunctionContext> ctx = runtimeBuilder->ctx;
 
     TypeId subTy = Luau::deserialize(self, runtimeBuilder);
-    if (FFlag::LuauTypeFunctionStructuredErrors ? !runtimeBuilder->errors.empty() : !runtimeBuilder->errors_DEPRECATED.empty())
+    if (!runtimeBuilder->errors.empty())
         luaL_error(L, "failed to deserialize the self type");
 
     TypeId superTy = Luau::deserialize(arg, runtimeBuilder);
-    if (FFlag::LuauTypeFunctionStructuredErrors ? !runtimeBuilder->errors.empty() : !runtimeBuilder->errors_DEPRECATED.empty())
+    if (!runtimeBuilder->errors.empty())
         luaL_error(L, "failed to deserialize the argument type");
 
     SubtypingResult result = ctx->subtyping->isSubtype(subTy, superTy, ctx->scope);
@@ -1910,7 +1886,7 @@ static int typeToString(lua_State* L)
 
     TypeFunctionRuntimeBuilderState* runtimeBuilder = Luau::getTypeFunctionRuntime(L)->runtimeBuilder;
     TypeId selfTy = Luau::deserialize(self, runtimeBuilder);
-    if (FFlag::LuauTypeFunctionStructuredErrors ? !runtimeBuilder->errors.empty() : !runtimeBuilder->errors_DEPRECATED.empty())
+    if (!runtimeBuilder->errors.empty())
         luaL_error(L, "failed to deserialize the self type");
 
     std::string asString = Luau::toString(selfTy);
@@ -1954,14 +1930,6 @@ void registerTypesLibrary(lua_State* L)
     {
         l->func(L);
         lua_setfield(L, -2, l->name);
-    }
-
-    // `integer` is only nameable in type annotations when the flag is on, so only expose a
-    // constructor for it under the same condition
-    if (FFlag::LuauIntegerType2)
-    {
-        createInteger(L);
-        lua_setfield(L, -2, "integer");
     }
 
     lua_pop(L, 1);
@@ -2045,11 +2013,8 @@ void registerTypeUserData(lua_State* L)
     lua_pushcfunction(L, isEqualToType, "__eq");
     lua_setfield(L, -2, "__eq");
 
-    if (FFlag::LuauUdtfTypeToStringMetamethod)
-    {
-        lua_pushcfunction(L, typeToString, "__tostring");
-        lua_setfield(L, -2, "__tostring");
-    }
+    lua_pushcfunction(L, typeToString, "__tostring");
+    lua_setfield(L, -2, "__tostring");
 
     // Indexing will be a dynamic function because some type fields are dynamic
     lua_newtable(L);
@@ -2064,11 +2029,8 @@ void registerTypeUserData(lua_State* L)
 
     lua_setreadonly(L, -1, true);
 
-    if (FFlag::LuauUdtfTypeUseTaggedMetatable)
-        // Sets up the metatable for the type userdata.
-        lua_setuserdatametatable(L, kTypeUserdataTag);
-    else
-        lua_pop(L, 1);
+    // Sets up the metatable for the type userdata.
+    lua_setuserdatametatable(L, kTypeUserdataTag);
 
     // Sets up a destructor for the type userdata.
     lua_setuserdatadtor(L, kTypeUserdataTag, deallocTypeUserData);
@@ -2135,25 +2097,12 @@ void setTypeFunctionEnvironment(lua_State* L)
     luaopen_base(L);
     lua_pop(L, 1);
 
-    if (FFlag::LuauUdtfErrorHandling)
+    // Remove certain global functions from the base library
+    static const char* unavailableGlobals[] = {"gcinfo", "getfenv", "newproxy", "setfenv"};
+    for (auto& name : unavailableGlobals)
     {
-        // Remove certain global functions from the base library
-        static const char* unavailableGlobals[] = {"gcinfo", "getfenv", "newproxy", "setfenv"};
-        for (auto& name : unavailableGlobals)
-        {
-            lua_pushcfunction(L, unsupportedFunction, name);
-            lua_setglobal(L, name);
-        }
-    }
-    else
-    {
-        // Remove certain global functions from the base library
-        static const char* unavailableGlobals[] = {"gcinfo", "getfenv", "newproxy", "setfenv", "pcall", "xpcall"};
-        for (auto& name : unavailableGlobals)
-        {
-            lua_pushcfunction(L, unsupportedFunction, name);
-            lua_setglobal(L, name);
-        }
+        lua_pushcfunction(L, unsupportedFunction, name);
+        lua_setglobal(L, name);
     }
 
     lua_pushcfunction(L, print, "print");
@@ -2560,8 +2509,8 @@ bool TypeFunctionProperty::isWriteOnly() const
 
 class TypeFunctionCloner
 {
-    using SeenTypes = DenseHashMap2<TypeFunctionTypeId, TypeFunctionTypeId>;
-    using SeenTypePacks = DenseHashMap2<TypeFunctionTypePackId, TypeFunctionTypePackId>;
+    using SeenTypes = DenseHashMap<TypeFunctionTypeId, TypeFunctionTypeId>;
+    using SeenTypePacks = DenseHashMap<TypeFunctionTypePackId, TypeFunctionTypePackId>;
 
     NotNull<TypeFunctionRuntime> typeFunctionRuntime;
 
@@ -2677,9 +2626,6 @@ private:
                 break;
             case TypeFunctionPrimitiveType::Number:
                 target = typeFunctionRuntime->typeArena.allocate(TypeFunctionPrimitiveType(TypeFunctionPrimitiveType::Number));
-                break;
-            case TypeFunctionPrimitiveType::Integer:
-                target = typeFunctionRuntime->typeArena.allocate(TypeFunctionPrimitiveType(TypeFunctionPrimitiveType::Integer));
                 break;
             case TypeFunctionPrimitiveType::String:
                 target = typeFunctionRuntime->typeArena.allocate(TypeFunctionPrimitiveType(TypeFunctionPrimitiveType::String));
@@ -2883,8 +2829,7 @@ private:
 
         f2->argTypes = shallowClone(f1->argTypes);
         f2->retTypes = shallowClone(f1->retTypes);
-        if (FFlag::LuauTypeFunctionSerializeArgNames)
-            f2->argNames = f1->argNames;
+        f2->argNames = f1->argNames;
     }
 
     void cloneChildren(TypeFunctionExternType* c1, TypeFunctionExternType* c2)

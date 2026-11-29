@@ -3,7 +3,7 @@
 
 #include "Luau/Bytecode.h"
 #include "Luau/Common.h"
-#include "Luau/DenseHash2.h"
+#include "Luau/DenseHash.h"
 #include "Luau/IrData.h"
 
 #include <vector>
@@ -20,7 +20,7 @@ struct HostIrHooks;
 
 struct IrBuilder
 {
-    IrBuilder(const HostIrHooks& hostHooks);
+    IrBuilder(const HostIrHooks& hostHooks, const VmEnvironmentInfo& envInfo);
 
     void buildFunctionIr(Proto* proto);
 
@@ -30,9 +30,11 @@ struct IrBuilder
 
     bool isInternalBlock(IrOp block);
     void beginBlock(IrOp block);
+    IrCounterSet& getBlockCounterSet(IrOp block);
 
     void loadAndCheckTag(IrOp loc, uint8_t tag, IrOp fallback);
     void checkSafeEnv(int pcpos);
+    IrCounterSet& addUpdateCounters();
 
     // Clones all instructions into the current block
     // Source block that is cloned cannot use values coming in from a predecessor
@@ -134,7 +136,7 @@ struct IrBuilder
         }
     };
 
-    DenseHashMap2<ConstantKey, uint32_t, ConstantKeyHash> constantMap;
+    DenseHashMap<ConstantKey, uint32_t, ConstantKeyHash> constantMap;
 };
 
 } // namespace CodeGen

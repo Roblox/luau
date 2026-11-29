@@ -31,7 +31,7 @@ LUAU_FASTFLAG(DebugLuauForceAllOldSolverTests)
 
 LUAU_FASTFLAG(DebugLuauAlwaysShowConstraintSolvingIncomplete);
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
-LUAU_FASTFLAG(LuauDisallowExternClassInTypeDefinitions)
+LUAU_FASTFLAG(LuauBetterInferredGenericNames)
 
 #define DOES_NOT_PASS_NEW_SOLVER_GUARD_IMPL(line) ScopedFastFlag sff_##line{FFlag::DebugLuauForceOldSolver, !FFlag::DebugLuauForceAllNewSolverTests};
 
@@ -40,6 +40,9 @@ LUAU_FASTFLAG(LuauDisallowExternClassInTypeDefinitions)
 #define DOES_NOT_PASS_OLD_SOLVER_GUARD_IMPL(line) ScopedFastFlag sff_##line{FFlag::DebugLuauForceOldSolver, FFlag::DebugLuauForceAllOldSolverTests};
 
 #define DOES_NOT_PASS_OLD_SOLVER_GUARD() DOES_NOT_PASS_OLD_SOLVER_GUARD_IMPL(__LINE__)
+
+#define LUAU_CONCAT_IMPL(x, y) x##y
+#define LUAU_CONCAT(x, y) LUAU_CONCAT_IMPL(x, y)
 
 // If CALLGRIND is on, then disable the timeout (doctest treats a timeout of 0 as disabled).
 #ifdef CALLGRIND
@@ -181,8 +184,7 @@ struct Fixture
     // This makes sure that errant cases of constraint solving failing to complete still pop up in tests.
     ScopedFastFlag sff_DebugLuauAlwaysShowConstraintSolvingIncomplete{FFlag::DebugLuauAlwaysShowConstraintSolvingIncomplete, true};
 
-    // lots of tests might use declare class in type definitions - disable this and force all tests to adopt the new syntax
-    ScopedFastFlag sff_LuauDisallowExternClassInTypeDefinitions{FFlag::LuauDisallowExternClassInTypeDefinitions, true};
+    ScopedFastFlag sff_LuauBetterInferredGenericNames{FFlag::LuauBetterInferredGenericNames, true};
 
     TestFileResolver fileResolver;
     TestConfigResolver configResolver;
@@ -208,6 +210,8 @@ struct Fixture
     void registerTestTypes();
 
     LoadDefinitionFileResult loadDefinition(const std::string& source, bool forAutocomplete = false);
+    LoadDefinitionFileResult tryLoadDefinition(const std::string& source, bool forAutocomplete = false);
+
     // TODO: test theory about dynamic dispatch
     NotNull<BuiltinTypes> getBuiltins();
     const BuiltinTypeFunctions& getBuiltinTypeFunctions();
@@ -273,16 +277,22 @@ std::optional<TypeId> linearSearchForBinding(Scope* scope, const char* name);
 void registerHiddenTypes(Frontend& frontend);
 void createSomeExternTypes(Frontend& frontend);
 
+enum class Relation;
+
+// Doctest stringification helpers.
+doctest::String toString(Relation rel);
+doctest::String toString(TableState state);
+
 template<typename E>
-const E* findError(const CheckResult& result)
+std::optional<TypeError> findError(const CheckResult& result)
 {
     for (const auto& e : result.errors)
     {
         if (auto p = get<E>(e))
-            return p;
+            return e;
     }
 
-    return nullptr;
+    return std::nullopt;
 }
 
 } // namespace Luau
@@ -427,4 +437,18 @@ const E* findError(const CheckResult& result)
             MESSAGE(aa); \
             MESSAGE(bb); \
         } \
+    } while (0)
+
+#define CHECK_ERROR_IS(err, ErrorClass) \
+    do \
+    { \
+        auto e = (err); \
+        CHECK_MESSAGE(get<ErrorClass>(e), "Expected " #ErrorClass " but got " << e); \
+    } while (0)
+
+#define REQUIRE_ERROR_IS(err, ErrorClass) \
+    do \
+    { \
+        auto e = (err); \
+        REQUIRE_MESSAGE(get<ErrorClass>(e), "Expected " #ErrorClass " but got " << e); \
     } while (0)

@@ -20,9 +20,9 @@
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauImproveUniqueTableWidthSubtyping)
-LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
-LUAU_FASTFLAG(LuauBidirectionalInferenceSimplifyTables)
-LUAU_FASTFLAG(LuauNewTypePathErrorMessages)
+LUAU_FASTFLAG(LuauRefactorStringSemanticSubtyping)
+LUAU_FASTFLAG(LuauSubtypingSkipUnreadReasoning)
+LUAU_FASTFLAG(LuauOneBitAssumedConstraintTracking)
 
 using namespace Luau;
 
@@ -51,7 +51,7 @@ std::ostream& operator<<(std::ostream& lhs, const SubtypingReasoning& reasoning)
     return lhs << toString(reasoning.subPath) << " </: " << toString(reasoning.superPath) << " (" << reasoning.variance << ")";
 }
 
-bool operator==(const DenseHashSet2<SubtypingReasoning, SubtypingReasoningHash>& set, const std::vector<SubtypingReasoning>& items)
+bool operator==(const DenseHashSet<SubtypingReasoning, SubtypingReasoningHash>& set, const std::vector<SubtypingReasoning>& items)
 {
     if (items.size() != set.size())
         return false;
@@ -1078,6 +1078,35 @@ TEST_CASE_FIXTURE(SubtypeFixture, "Classes are subtypes of themselves")
     CHECK_IS_SUBTYPE(b, b);
 }
 
+TEST_CASE_FIXTURE(SubtypeFixture, "user-defined class inheritance: grandchild <: grandparent")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauUserDefinedClasses, true};
+    TypeId grandparent = userDefinedCls("Grandparent");
+    TypeId parent = userDefinedCls("Parent", grandparent);
+    TypeId child = userDefinedCls("Child", parent);
+
+    CHECK_IS_SUBTYPE(child, parent);
+    CHECK_IS_SUBTYPE(child, grandparent);
+    CHECK_IS_SUBTYPE(parent, grandparent);
+
+    CHECK_IS_NOT_SUBTYPE(parent, child);
+    CHECK_IS_NOT_SUBTYPE(grandparent, parent);
+    CHECK_IS_NOT_SUBTYPE(grandparent, child);
+}
+
+TEST_CASE_FIXTURE(SubtypeFixture, "user-defined class inheritance: siblings are not subtypes of each other")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauUserDefinedClasses, true};
+    TypeId parent = userDefinedCls("Parent");
+    TypeId childOne = userDefinedCls("ChildOne", parent);
+    TypeId childTwo = userDefinedCls("ChildTwo", parent);
+
+    CHECK_IS_SUBTYPE(childOne, parent);
+    CHECK_IS_SUBTYPE(childTwo, parent);
+    CHECK_IS_NOT_SUBTYPE(childOne, childTwo);
+    CHECK_IS_NOT_SUBTYPE(childTwo, childOne);
+}
+
 TEST_CASE_FIXTURE(SubtypeFixture, "Child & AnotherChild <: number")
 {
     CHECK_IS_SUBTYPE(meet(childClass, anotherChildClass), getBuiltins()->numberType);
@@ -1279,6 +1308,13 @@ TEST_CASE_FIXTURE(SubtypeFixture, "(string | number) & (\"a\" | true) <: { lower
 {
     auto base = meet(join(getBuiltins()->stringType, getBuiltins()->numberType), join(aType, trueSingleton));
     CHECK_IS_SUBTYPE(base, tableWithLower);
+}
+
+TEST_CASE_FIXTURE(SubtypeFixture, "(string | number) & (\"a\" | true) <: string")
+{
+    ScopedFastFlag _{FFlag::LuauRefactorStringSemanticSubtyping, true};
+    auto base = meet(join(getBuiltins()->stringType, getBuiltins()->numberType), join(aType, trueSingleton));
+    CHECK_IS_SUBTYPE(base, getBuiltins()->stringType);
 }
 
 TEST_CASE_FIXTURE(SubtypeFixture, "number <: ~~number")
@@ -1510,12 +1546,8 @@ TEST_CASE_FIXTURE(SubtypeFixture, "subtyping_reasonings_to_follow_a_reduced_type
         TypePathRenderMetadata subMetadata;
         TypePathRenderMetadata superMetadata;
 
-        std::optional<TypeOrPack> optSubLeaf = (FFlag::LuauNewTypePathErrorMessages)
-                                                   ? traverse(subTy, reasoning.subPath, getBuiltins(), NotNull{&arena}, &subMetadata)
-                                                   : traverse_DEPRECATED(subTy, reasoning.subPath, getBuiltins(), NotNull{&arena});
-        std::optional<TypeOrPack> optSuperLeaf = (FFlag::LuauNewTypePathErrorMessages)
-                                                     ? traverse(superTy, reasoning.superPath, getBuiltins(), NotNull{&arena}, &superMetadata)
-                                                     : traverse_DEPRECATED(superTy, reasoning.superPath, getBuiltins(), NotNull{&arena});
+        std::optional<TypeOrPack> optSubLeaf = traverse(subTy, reasoning.subPath, getBuiltins(), NotNull{&arena}, &subMetadata);
+        std::optional<TypeOrPack> optSuperLeaf = traverse(superTy, reasoning.superPath, getBuiltins(), NotNull{&arena}, &superMetadata);
 
         if (!optSubLeaf || !optSuperLeaf)
             CHECK(false);
@@ -1661,59 +1693,6 @@ TEST_CASE_FIXTURE(Fixture, "fuzzer_non_generics_in_function_generics")
         end
         _(_)
     )");
-}
-
-TEST_CASE_FIXTURE(SubtypeFixture, "unique_table_missing_optional_prop_is_subtype_of_intersection")
-{
-    ScopedFastFlag sff[] = {
-        {FFlag::DebugLuauForceOldSolver, false},
-        {FFlag::LuauSubtypingMissingPropertiesAsNil, true},
-        {FFlag::LuauImproveUniqueTableWidthSubtyping, true},
-        // Clip this test when this flag is clipped.
-        {FFlag::LuauBidirectionalInferenceSimplifyTables, false},
-    };
-
-    // { tag: string } <: ({ b1: number? } & { tag: string? })?
-    // should succeed when the sub table is in uniqueTypes (it's a fresh literal),
-    // and fail when it is not.
-
-    TypeId subTy = tbl({
-        {"tag", Property::rw(getBuiltins()->stringType)},
-    });
-
-    TypeId baseProps = tbl({
-        {"tag", Property::rw(getBuiltins()->optionalStringType)},
-    });
-
-    TypeId extraProps = tbl({
-        {"b1", Property::rw(getBuiltins()->optionalNumberType)},
-    });
-
-    TypeId superTy = opt(meet(baseProps, extraProps));
-
-    // We must use separate caches because a type might be unique or not
-    // depending on the specific context in which the subtype test is being
-    // conducted.  We need to keep the caches separate.
-
-    // Without uniqueTypes: should NOT be a subtype (invariant check fails
-    // because the sub table is missing b1)
-    {
-        Subtyping st = mkSubtyping();
-        SubtypingResult result = st.isSubtype(subTy, superTy, NotNull{rootScope.get()});
-        CHECK(!result.isSubtype);
-    }
-
-    // With uniqueTypes containing subTy: should be a subtype (covariant check
-    // permits missing optional props on a unique/fresh table).
-    {
-        DenseHashSet2<TypeId> uniqueTypes;
-        uniqueTypes.insert(subTy);
-
-        Subtyping st = mkSubtyping();
-        st.uniqueTypes = &uniqueTypes;
-        SubtypingResult result = st.isSubtype(subTy, superTy, NotNull{rootScope.get()});
-        CHECK(result.isSubtype);
-    }
 }
 
 TEST_SUITE_END();
@@ -1908,6 +1887,15 @@ TEST_CASE_FIXTURE(SubtypeFixture, "multiple_reasonings")
     );
 }
 
+TEST_CASE_FIXTURE(SubtypeFixture, "successful_subtyping_has_no_reasoning")
+{
+    ScopedFastFlag sff{FFlag::LuauSubtypingSkipUnreadReasoning, true};
+
+    SubtypingResult result = isSubtype(getBuiltins()->numberType, negate(getBuiltins()->stringType));
+    CHECK(result.isSubtype);
+    CHECK(result.reasoning.empty());
+}
+
 TEST_CASE_FIXTURE(SubtypeFixture, "substitute_a_generic_for_a_negation")
 {
     // <A, B>(x: A, y: B) -> (A & ~(false?)) | B
@@ -1933,6 +1921,8 @@ TEST_CASE_FIXTURE(SubtypeFixture, "substitute_a_generic_for_a_negation")
 
 TEST_CASE_FIXTURE(SubtypeFixture, "free_types_might_be_subtypes")
 {
+    ScopedFastFlag _{FFlag::LuauOneBitAssumedConstraintTracking, true};
+
     TypeId argTy = arena.freshType(getBuiltins(), moduleScope.get());
     FreeType* freeArg = getMutable<FreeType>(argTy);
     REQUIRE(freeArg);
@@ -1941,7 +1931,7 @@ TEST_CASE_FIXTURE(SubtypeFixture, "free_types_might_be_subtypes")
 
     SubtypingResult result = isSubtype(getBuiltins()->stringType, argTy);
     CHECK(result.isSubtype);
-    REQUIRE(1 == result.assumedConstraints.size());
+    CHECK(result.assumingConstraints);
 }
 
 TEST_CASE_FIXTURE(Fixture, "variadic_any_pack_should_suppress_errors_during_overload_resolution")
@@ -1994,8 +1984,8 @@ TEST_CASE_FIXTURE(SubtypeFixture, "weird_cyclic_instantiation")
                      /* retTypes */ arena.addTypePack({genericT})}
     );
 
-    DenseHashMap2<TypeId, TypeId> genericSubstitutions;
-    DenseHashMap2<TypePackId, TypePackId> genericPackSubstitutions;
+    DenseHashMap<TypeId, TypeId> genericSubstitutions;
+    DenseHashMap<TypePackId, TypePackId> genericPackSubstitutions;
 
     TypeId freeTy = arena.freshType(getBuiltins(), &scope);
     FreeType* ft = getMutable<FreeType>(freeTy);

@@ -4,6 +4,7 @@
 
 #include "lua.h"
 #include "lcommon.h"
+#include "lbytecode.h"
 
 /*
 ** Union of all collectible objects
@@ -35,7 +36,6 @@ typedef union
     void* p;
     double n;
     int b;
-    int64_t l;
     float v[2]; // v[0], v[1] live here; v[2] lives in TValue::extra
 } Value;
 
@@ -65,7 +65,6 @@ typedef struct lua_TValue
 // Macros to test type
 #define ttisnil(o) (ttype(o) == LUA_TNIL)
 #define ttisnumber(o) (ttype(o) == LUA_TNUMBER)
-#define ttisinteger(o) (ttype(o) == LUA_TINTEGER)
 #define ttisstring(o) (ttype(o) == LUA_TSTRING)
 #define ttistable(o) (ttype(o) == LUA_TTABLE)
 #define ttisfunction(o) (ttype(o) == LUA_TFUNCTION)
@@ -84,7 +83,6 @@ typedef struct lua_TValue
 #define gcvalue(o) check_exp(iscollectable(o), (o)->value.gc)
 #define pvalue(o) check_exp(ttislightuserdata(o), (o)->value.p)
 #define nvalue(o) check_exp(ttisnumber(o), (o)->value.n)
-#define lvalue(o) check_exp(ttisinteger(o), (o)->value.l)
 #define vvalue(o) check_exp(ttisvector(o), condvectordouble((o)->value.gc->vec.v, (o)->value.v))
 #define tsvalue(o) check_exp(ttisstring(o), &(o)->value.gc->ts)
 #define uvalue(o) check_exp(ttisuserdata(o), &(o)->value.gc->u)
@@ -119,13 +117,6 @@ typedef struct lua_TValue
         TValue* i_o = (obj); \
         i_o->value.n = (x); \
         i_o->tt = LUA_TNUMBER; \
-    }
-
-#define setlvalue(obj, x) \
-    { \
-        TValue* i_o = (obj); \
-        i_o->value.l = (x); \
-        i_o->tt = LUA_TINTEGER; \
     }
 
 #if LUA_VECTOR_DOUBLE == 1
@@ -302,7 +293,6 @@ typedef struct TString
     char data[1]; // string data is allocated right after the header
 } TString;
 
-
 #define getstr(ts) (ts)->data
 #define svalue(o) getstr(tsvalue(o))
 
@@ -340,7 +330,15 @@ typedef struct LuauVector
 
 enum FeedbackVectorSlotKind
 {
-    CALL_TARGET
+    CALL_TARGET,
+    CONSTRUCT,
+};
+
+enum LuauClassConstructMatch
+{
+    LCM_MISMATCH,
+    LCM_MATCH,
+    LCM_MATCH_ZEROED,
 };
 
 struct FeedbackVectorSlot
@@ -355,7 +353,20 @@ struct FeedbackVectorSlot
             uint32_t proto;
             uint32_t hits;
         } call_target;
+
+        struct
+        {
+            uint32_t shape;
+            uint32_t classid;
+            LuauClassConstructMatch match;
+        } construct;
     };
+};
+
+enum ProtoExecFlag
+{
+    PEF_EXECLOCKED = 1 << 0,  // function will no longer be examined by custom execution
+    PEF_DEBUGLOCKED = 1 << 1, // bytecode can have breakpoints in it
 };
 
 /*
@@ -379,6 +390,9 @@ typedef struct Proto
 
     void* execdata;
     uintptr_t exectarget;
+
+    uint32_t execcount;
+    uint8_t execflags;
 
     uint8_t* lineinfo;      // for each instruction, line number as a delta from baseline
     int* abslineinfo;       // baseline line info, one entry for each 1<<linegaplog2 instructions; allocated after lineinfo
@@ -412,8 +426,37 @@ typedef struct Proto
     Proto* optimized;
     Proto* deoptimized;
     uint64_t cost;
+
+    // Set while the proto is a lazy-load stub (luau_loadlazy)
+    struct LuauLazyChunk* lazychunk;
 } Proto;
 // clang-format on
+
+static const uint32_t userdataTypeLimit = LBC_TYPE_TAGGED_USERDATA_END - LBC_TYPE_TAGGED_USERDATA_BASE;
+
+// The bytecode of a luau_loadlazy chunk, shared by all of its stubs
+typedef struct LuauLazyChunk
+{
+    const char* data;
+    size_t size;
+    void* owner;
+    void (*release)(void* owner);
+
+    uint32_t refs; // the load, every stub and every build in progress
+
+    struct LuaTable* envt;
+    struct LuaTable* importenv;
+
+    uint8_t memcat;
+    uint8_t version;
+    uint8_t typesversion;
+    uint8_t userdataRemapping[userdataTypeLimit];
+
+    uint32_t* stringOffsets; // offset of each string's length
+    uint32_t stringCount;
+    uint32_t* protoOffsets; // offset of each function's maxstacksize byte
+    uint32_t protoCount;
+} LuauLazyChunk;
 
 typedef struct LocVar
 {
@@ -474,7 +517,6 @@ typedef struct Closure
         {
             lua_CFunction f;
             lua_Continuation cont;
-            const char* debugname_DEPRECATED;
             TString* debugname;
             TValue upvals[1];
         } c;
@@ -536,7 +578,7 @@ typedef struct LuaTable
     CommonHeader;
 
     uint8_t tmcache;    // 1<<p means tagmethod(p) is not present
-    uint8_t readonly;   // sandboxing feature to prohibit writes to table
+    uint8_t readonly;   // bit 0 - prohibit writes to table, bit 1 - array contains a metamethod cache
     uint8_t safeenv;    // environment doesn't share globals with other scripts
     uint8_t lsizenode;  // log2 of size of `node' array
     uint8_t nodemask8;  // (1<<lsizenode)-1, truncated to 8 bits
@@ -563,40 +605,49 @@ typedef struct LuauClass
 
     TString* name;
 
+    // Used to match feedback vector construction slots
+    uint32_t id;
+
     // The superclass of this class. NULL if this class doesn't inherit.
     LuauClass* super;
 
-    // Mapping from offset to static members (only methods for now).
+    // Mapping from offset to static members (only methods for now). Private members at the end.
     TValue* staticmembers;
+    // We store a pointer to the private static members separately as an optimization to avoid computing an overall offset into static members.
+    TValue* privatestaticmembers;
 
-    // Mapping from member name to offset.
+    // Mapping from public member name to offset.
     // For static members, subtracting numberofinstancemembers from the offset gives the actual index into staticmembers.
     LuaTable* memberstooffset;
 
-    // Mapping from offset to member name. Instance member offsets are stored before static member offsets.
+    // Mapping from offset to member name. Instance member offsets are stored before static member offsets. Offsets corresponding to private
+    // fields are NULL, and there are no entries for private static members.
     TString** offsettomember;
 
-    // Metatable for this *class object*. At time of writing this only contains
-    // __call, but we may add more metamethods to class objects in the future.
+    // Metatable for this *class object*. At time of writing this only contains __call
     LuaTable* metatable;
 
     // Metatable for instances of this class. NULL until the first metamethod
     // is added via luaR_addclassmember.
     LuaTable* instancemetatable;
 
-    // Number of instance members that we expect instances of this class object
-    // to have.
+    // Number of public and private instance members that we expect instances of this class object to have.
     uint32_t numberofinstancemembers;
 
-    // Total number of members that we expect this class object to have between
-    // instance and static members.
+    // Total number of members that we expect this class object to have between instance and static members.
     //
     // We store this number as an optimization. It's pretty rare that we need
     // to reference the specific number of static members, but it's very common
     // to reference the total number of members (for validating hot paths in
     // the interpreter) and the number of instance members (branching on
     // instance or static members, creating class instances).
-    uint32_t numberofallmembers;
+    uint32_t numberofmembers;
+
+    uint32_t numberofprivatefields;
+    // If this class inherits, its ancestors' private fields come before this class's, so we track where its own private fields start.
+    uint32_t ownprivatefieldsstart;
+
+    uint8_t numberofprivatestaticmembers;
 
     // Can this class be extended?
     bool isopen;
@@ -604,7 +655,7 @@ typedef struct LuauClass
     // True if this class or any of its ancestors defines an __init method.
     // If a class's ancestors define an __init method, it must itself also define an __init method.
     // We cannot determine this statically, so we track it here to error at runtime if the invariant is violated.
-    // The default constructor errors if this is true, which works because the default constructor is overriden if a class defines an __init method.
+    // The default constructor errors if this is true, which works because the default constructor is overridden if a class defines an __init method.
     bool hasuserinitinchain;
 } LuauClass;
 
@@ -617,14 +668,13 @@ typedef struct LuauObject
     // The class object that this value is an instance of.
     LuauClass* lclass;
 
-    // The number of members that this instance contains. We need this in order
-    // to free ourselves if we got swept in the same GC cycle as our class
+    // The number of members that this instance contains. We need these in order to free ourselves if we get swept in the same GC cycle as our class
     // pointer.
     uint32_t numberofmembers;
 
-    // The fields of this instance.
+    // The fields of this instance. Members are ordered according to inheritance chain, with base classes coming first. For each class, public members
+    // come first, then privates.
     TValue* members;
-
 } LuauObject;
 
 /*
@@ -634,6 +684,8 @@ typedef struct LuauObject
 
 #define twoto(x) ((int)(1 << (x)))
 #define sizenode(t) (twoto((t)->lsizenode))
+#define hasmetacache(t) (((t)->readonly & 2) != 0)
+#define getmetacache(t, event) ((t)->array - (1 + (event)))
 
 #define luaO_nilobject (&luaO_nilobject_)
 
@@ -645,7 +697,6 @@ LUAI_FUNC int luaO_log2(unsigned int x);
 LUAI_FUNC int luaO_rawequalObj(const TValue* t1, const TValue* t2);
 LUAI_FUNC int luaO_rawequalKey(const TKey* t1, const TValue* t2);
 LUAI_FUNC int luaO_str2d(const char* s, double* result);
-LUAI_FUNC int luaO_str2l(const char* s, int64_t* result, int base = 10);
 LUAI_FUNC const char* luaO_pushvfstring(lua_State* L, const char* fmt, va_list argp);
 LUAI_FUNC const char* luaO_pushfstring(lua_State* L, const char* fmt, ...);
 LUAI_FUNC const char* luaO_chunkid(char* buf, size_t buflen, const char* source, size_t srclen);

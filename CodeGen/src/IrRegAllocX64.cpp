@@ -92,6 +92,8 @@ RegisterX64 IrRegAllocX64::allocReg(SizeX64 size, uint32_t instIdx)
         return takeReg(reg, instIdx);
     }
 
+    error = true;
+
     CODEGEN_ASSERT(!"Out of registers to allocate");
     return noreg;
 }
@@ -416,7 +418,8 @@ void IrRegAllocX64::preserve(IrInst& inst)
             if (spill.valueKind != IrValueKind::Tvalue)
                 build.mov(luauRegTag(storeReg), 0);
 
-            function.materializeRestoreLocation(spill.instIdx);
+            if (!keepLazyLocations)
+                function.materializeRestoreLocation(spill.instIdx);
         }
 
         inst.needsReload = true;
@@ -462,7 +465,7 @@ void IrRegAllocX64::restore(IrInst& inst, bool intoOriginalLocation)
         {
             RegisterX64 reg = intoOriginalLocation ? takeReg(spills[i].originalLoc, instIdx) : allocReg(spills[i].originalLoc.size, instIdx);
 
-            // When restoring the value, we allow cross-block restore because we have commited to the target location at spill time
+            // When restoring the value, we allow cross-block restore because we have committed to the target location at spill time
             ValueRestoreLocation restoreLocation = function.findRestoreLocation(inst, /*limitToCurrentBlock*/ false);
 
             OperandX64 restoreAddr = noreg;
@@ -498,7 +501,7 @@ void IrRegAllocX64::restore(IrInst& inst, bool intoOriginalLocation)
             {
                 build.vmovsd(reg, restoreAddr);
             }
-            else if (spill.valueKind == IrValueKind::Int && restoreLocation.kind == IrValueKind::Double)
+            else if (spill.valueKind == IrValueKind::Int && restoreLocation.kind == IrValueKind::Double && spill.stackSlot == kNoStackSlot)
             {
                 // Handle restore of an int/uint value from a location storing a double number
                 if (restoreLocation.conversionCmd == IrCmd::INT_TO_NUM)
@@ -633,9 +636,9 @@ OperandX64 IrRegAllocX64::getRestoreAddress(const IrInst& inst, ValueRestoreLoca
     case IrValueKind::Unknown:
     case IrValueKind::None:
     case IrValueKind::Float:
-    case IrValueKind::Count:
     case IrValueKind::Int64:
-        return restoreLocation.op.kind == IrOpKind::VmReg ? luauRegValueInt64(vmRegOp(op)) : luauConstantValue(vmConstOp(op));
+    case IrValueKind::Count:
+        break;
     case IrValueKind::Tag:
         return op.kind == IrOpKind::VmReg ? luauRegTag(vmRegOp(op)) : luauConstantTag(vmConstOp(op));
     case IrValueKind::Int:
@@ -760,6 +763,9 @@ RegisterX64 ScopedRegX64::release()
 ScopedSpills::ScopedSpills(IrRegAllocX64& owner)
     : owner(owner)
 {
+    CODEGEN_ASSERT(!owner.keepLazyLocations);
+    owner.keepLazyLocations = true;
+
     startSpillId = owner.nextSpillId;
 }
 
@@ -788,6 +794,9 @@ ScopedSpills::~ScopedSpills()
             i++;
         }
     }
+
+    CODEGEN_ASSERT(owner.keepLazyLocations);
+    owner.keepLazyLocations = false;
 }
 
 } // namespace X64

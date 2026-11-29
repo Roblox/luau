@@ -5,7 +5,7 @@
 #include "Luau/BuiltinTypeFunctions.h"
 #include "Luau/Common.h"
 #include "Luau/StructuralTypeEquality.h"
-#include "Luau/DenseHash2.h"
+#include "Luau/DenseHash.h"
 #include "Luau/Error.h"
 #include "Luau/RecursionCounter.h"
 #include "Luau/StringUtils.h"
@@ -188,11 +188,6 @@ bool isBoolean(TypeId ty)
 bool isNumber(TypeId ty)
 {
     return isPrim(ty, PrimitiveType::Number);
-}
-
-bool isInteger(TypeId ty)
-{
-    return isPrim(ty, PrimitiveType::Integer);
 }
 
 // Returns true when ty is a subtype of string
@@ -444,7 +439,7 @@ bool maybeSingleton(TypeId ty)
     return false;
 }
 
-bool hasLength(TypeId ty, DenseHashSet2<TypeId>& seen, int* recursionCount)
+bool hasLength(TypeId ty, DenseHashSet<TypeId>& seen, int* recursionCount)
 {
     RecursionLimiter _rl("Type::hasLength", recursionCount, FInt::LuauTypeInferRecursionLimit);
 
@@ -846,7 +841,6 @@ BuiltinTypes::BuiltinTypes()
     , typeFunctions(std::make_unique<BuiltinTypeFunctions>())
     , nilType(arena->addType(Type{PrimitiveType{PrimitiveType::NilType}, /*persistent*/ true}))
     , numberType(arena->addType(Type{PrimitiveType{PrimitiveType::Number}, /*persistent*/ true}))
-    , integerType(arena->addType(Type{PrimitiveType{PrimitiveType::Integer}, /*persistent*/ true}))
     , stringType(arena->addType(Type{PrimitiveType{PrimitiveType::String}, /*persistent*/ true}))
     , booleanType(arena->addType(Type{PrimitiveType{PrimitiveType::Boolean}, /*persistent*/ true}))
     , threadType(arena->addType(Type{PrimitiveType{PrimitiveType::Thread}, /*persistent*/ true}))
@@ -1081,6 +1075,23 @@ bool isSubclass(const ExternType* cls, const ExternType* parent)
     }
 
     return false;
+}
+
+const ExternType* getClassInstanceType(TypeId classTy)
+{
+    classTy = follow(classTy);
+
+    const ExternType* classEtv = get<ExternType>(classTy);
+    if (!classEtv)
+        return nullptr;
+
+    if (classEtv->relation)
+    {
+        if (const Obj* obj = classEtv->relation->get_if<Obj>())
+            return get<ExternType>(follow(obj->ty));
+    }
+
+    return nullptr;
 }
 
 const std::vector<TypeId>& getTypes(const UnionType* utv)

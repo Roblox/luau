@@ -33,6 +33,7 @@ struct LuauTempThreadPopper
 using StateRef = std::unique_ptr<lua_State, void (*)(lua_State*)>;
 
 void* typeFunctionAlloc(void* ud, void* ptr, size_t osize, size_t nsize);
+void* typeFunctionAllocWithLimit(void* ud, void* ptr, size_t osize, size_t nsize);
 
 struct TypeFunctionPrimitiveType
 {
@@ -41,7 +42,6 @@ struct TypeFunctionPrimitiveType
         NilType,
         Boolean,
         Number,
-        Integer,
         String,
         Thread,
         Buffer,
@@ -311,7 +311,7 @@ struct TypeFunctionRuntime
     StateRef state;
 
     // Set of functions which have their environment table initialized
-    DenseHashSet2<AstStatTypeFunction*> initialized;
+    DenseHashSet<AstStatTypeFunction*> initialized;
 
     // Evaluation of type functions should only be performed in the absence of parse errors in the source module
     bool allowEvaluation = true;
@@ -324,6 +324,8 @@ struct TypeFunctionRuntime
 
     // Type builder, valid for the duration of a single evaluation
     TypeFunctionRuntimeBuilderState* runtimeBuilder = nullptr;
+
+    std::unique_ptr<size_t> heapSize = nullptr;
 
 private:
     void prepareState();
