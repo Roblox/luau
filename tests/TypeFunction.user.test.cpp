@@ -13,6 +13,7 @@ using namespace Luau;
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_DYNAMIC_FASTINT(LuauTypeFunctionSerdeIterationLimit)
 LUAU_FASTFLAG(LuauEZAddBuiltins)
+LUAU_FASTFLAG(LuauTypeFunctionTableEqualityChecksPropNames)
 
 TEST_SUITE_BEGIN("UserDefinedTypeFunctionTests");
 
@@ -2318,6 +2319,24 @@ end
 
 local function ok(idx: compare<"">): true return idx end
 local function ok(idx: compare<"a">): false return idx end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "udtf_table_equality_checks_property_names")
+{
+    ScopedFastFlag sffs[] = {{FFlag::DebugLuauForceOldSolver, false}, {FFlag::LuauTypeFunctionTableEqualityChecksPropNames, true}};
+
+    CheckResult result = check(R"(
+type function compare(a, b)
+    return types.singleton(a == b)
+end
+
+local function ok1(idx: compare<{ y: number }, { z: number }>): false return idx end
+local function ok2(idx: compare<{ y: number }, { y: string }>): false return idx end
+local function ok3(idx: compare<{ y: number }, { y: number }>): true return idx end
+local function ok4(idx: compare<{ p: { y: number } }, { p: { z: number } }>): false return idx end
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
