@@ -17,8 +17,6 @@ Luau is an embeddable programming language, but it also comes with two command-l
 
 `luau-analyze` is a command-line type checker and linter; given a set of input files, it produces errors/warnings according to the file configuration, which can be customized by using `--!` comments in the files or [`.luaurc`](https://rfcs.luau.org/config-luaurc) files. For details, please refer to our [type checking](https://luau.org/typecheck) and [linting](https://luau.org/lint) documentation. Our community maintains a language server frontend for `luau-analyze` called [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp) for use with text editors.
 
-**[Lute](https://lute.luau.org/)**: A standalone runtime for Luau, developed by the official Luau team. It extends Luau beyond the Roblox ecosystem, providing a comprehensive set of built-in capabilities, including filesystem operations, networking, cryptography, and process management.
-
 # Installation
 
 You can install and run Luau by downloading the compiled binaries from [a recent release](https://github.com/luau-lang/luau/releases); note that `luau` and `luau-analyze` binaries from the archives will need to be added to PATH or copied to a directory like `/usr/local/bin` on Linux/macOS.
@@ -66,6 +64,12 @@ For more details about the use of the host API, see the [C API documentation](ht
 Much of it is similar to the [Lua 5.x API](https://www.lua.org/manual/5.1/manual.html#3), but Luau has a few deviations, such as the need to compile source separately (which is important to be able to deploy VM without a compiler), and the lack of `__gc` support (use `lua_newuserdatadtor` instead).
 
 To gain advantage of many performance improvements, it's highly recommended to use the `safeenv` feature, which sandboxes individual scripts' global tables from each other, and protects builtin libraries from monkey-patching. For this to work, you must call `luaL_sandbox` on the global state and `luaL_sandboxthread` for each new script's execution thread.
+
+# Ecosystem
+
+The Luau ecosystem includes tools and runtimes built around the language.
+
+**[Lute](https://lute.luau.org/)**: A standalone runtime for Luau. It extends Luau beyond the Roblox ecosystem, providing a comprehensive set of built-in capabilities, including filesystem operations, networking, cryptography, and process management.
 
 # Testing
 
