@@ -14,6 +14,7 @@ using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauSolverAgnosticStringification)
+LUAU_FASTFLAG(LuauUnifyFreeIntersectNegation)
 
 TEST_SUITE_BEGIN("TypeInferOperators");
 
@@ -1723,6 +1724,112 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "overload_concat")
     )");
 
     LUAU_CHECK_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "or_with_unannotated_arg_passed_to_optional_param")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauUnifyFreeIntersectNegation, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function constrain(value: true?): ()
+        end
+
+        local function mrrp(arg)
+            constrain(arg or true)
+            return arg
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "or_with_unannotated_arg_allows_falsy_arg")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauUnifyFreeIntersectNegation, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function purr(value: true)
+        end
+
+        local function nyanya(arg)
+            purr(arg or true)
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("((false | true)?) -> ()", toString(requireType("nyanya")));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "and_with_unannotated_arg_and_method_call")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauUnifyFreeIntersectNegation, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function plain(p)
+            local n = p and string.len(p)
+            return n, p:match("x")
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("(string) -> (number, string?)", toString(requireType("plain")));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "compare_or_defaults_of_table_lookups")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauUnifyFreeIntersectNegation, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local items = { ['A'] = 100, ['B'] = 42 }
+
+        local function run(x: string, y: string)
+            return (items[x] or 99) < (items[y] or 99)
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "sorted_table_of_strings_used_as_map_keys")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauUnifyFreeIntersectNegation, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function f(keys: { string }, map: { [string]: number })
+            local names = {}
+            for _, k in keys do
+                table.insert(names, k)
+            end
+
+            table.sort(names)
+
+            for _, name in names do
+                print(map[name])
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_SUITE_END();

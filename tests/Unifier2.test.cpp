@@ -13,6 +13,7 @@
 using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
+LUAU_FASTFLAG(LuauUnifyFreeIntersectNegation)
 
 struct Unifier2Fixture
 {
@@ -143,7 +144,10 @@ TEST_CASE_FIXTURE(Unifier2Fixture, "unify_free_type_intersection_in_ub_from_unio
     TypeId superTy = arena.addType(UnionType{{builtinTypes.numberType, builtinTypes.nilType}});
     u2.unify(subTy, superTy);
 
-    CHECK("('a <: never)" == toString(freeTy));
+    if (FFlag::LuauUnifyFreeIntersectNegation)
+        CHECK("('a <: (false | number)?)" == toString(freeTy));
+    else
+        CHECK("('a <: never)" == toString(freeTy));
 }
 
 TEST_CASE_FIXTURE(Unifier2Fixture, "unify_free_type_lb_from_intersection")
@@ -188,7 +192,10 @@ TEST_CASE_FIXTURE(Unifier2Fixture, "unify_free_type_result_of_or_expr")
     // ('X & ~(false)?) | 'Y <: string
     TypeId subTy = arena.addType(UnionType{{orLhs, freeTyY}});
     u2.unify(subTy, builtinTypes.stringType);
-    CHECK("('a <: string)" == toString(freeTyX));
+    if (FFlag::LuauUnifyFreeIntersectNegation)
+        CHECK("('a <: (false | string)?)" == toString(freeTyX));
+    else
+        CHECK("('a <: string)" == toString(freeTyX));
     CHECK("('b <: string)" == toString(freeTyY));
 }
 

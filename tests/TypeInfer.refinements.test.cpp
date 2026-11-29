@@ -16,6 +16,7 @@ LUAU_FASTFLAG(DebugLuauCFG)
 LUAU_FASTFLAG(LuauDoesCallErrorUnwrapsGroups)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalSyntax)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalAnalysis)
+LUAU_FASTFLAG(LuauUnifyFreeIntersectNegation)
 
 using namespace Luau;
 
@@ -3466,7 +3467,10 @@ TEST_CASE_FIXTURE(Fixture, "unification_inferring_never_for_refined_param")
 
     // CLI-168953: `getItem` returning `never` is clearly incorrect.
 
-    CHECK_EQ("({ read getItem: (number) -> (never, ...unknown) }, number) -> ()", toString(requireType("__removeItem")));
+    if (FFlag::LuauUnifyFreeIntersectNegation)
+        CHECK_EQ("({ read getItem: (number) -> ((false | number)?, ...unknown) }, number) -> ()", toString(requireType("__removeItem")));
+    else
+        CHECK_EQ("({ read getItem: (number) -> (never, ...unknown) }, number) -> ()", toString(requireType("__removeItem")));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "if_local_narrows_to_truthy")

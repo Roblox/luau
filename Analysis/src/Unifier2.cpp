@@ -25,6 +25,7 @@ LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_DYNAMIC_FASTINTVARIABLE(LuauUnifierRecursionLimit, 100)
 
 LUAU_FASTFLAGVARIABLE(LuauEarlyExitUnifierInstantiation)
+LUAU_FASTFLAGVARIABLE(LuauUnifyFreeIntersectNegation)
 
 namespace Luau
 {
@@ -103,6 +104,56 @@ static bool isIrresolvable(TypeId ty)
 static bool isIrresolvable(TypePackId tp)
 {
     return get<BlockedTypePack>(tp) || get<TypeFunctionInstanceTypePack>(tp);
+}
+
+struct HasUnsolvedType : TypeOnceVisitor
+{
+    bool result = false;
+
+    HasUnsolvedType()
+        : TypeOnceVisitor("HasUnsolvedType", true)
+    {
+    }
+
+    bool visit(TypeId ty) override
+    {
+        if (result || ty->persistent)
+            return false;
+
+        if (get<FreeType>(ty) || get<GenericType>(ty) || get<BlockedType>(ty) || get<PendingExpansionType>(ty) || get<TypeFunctionInstanceType>(ty))
+        {
+            result = true;
+            return false;
+        }
+
+        return true;
+    }
+
+    bool visit(TypePackId tp) override
+    {
+        if (result)
+            return false;
+
+        if (get<FreeTypePack>(tp) || get<GenericTypePack>(tp) || get<BlockedTypePack>(tp) || get<TypeFunctionInstanceTypePack>(tp))
+        {
+            result = true;
+            return false;
+        }
+
+        return true;
+    }
+
+    bool visit(TypeId ty, const ExternType&) override
+    {
+        return false;
+    }
+};
+
+static bool hasUnsolvedType(TypeId ty)
+{
+    HasUnsolvedType visitor;
+    visitor.traverse(ty);
+    return visitor.result;
 }
 
 Unifier2::Unifier2(NotNull<TypeArena> arena, NotNull<BuiltinTypes> builtinTypes, NotNull<Scope> scope, NotNull<InternalErrorReporter> ice)
@@ -221,7 +272,14 @@ UnifyResult Unifier2::unify_(TypeId subTy, TypeId superTy)
 
     if (subUnion)
         return unify_(subUnion, superTy);
-    else if (superUnion)
+
+    if (FFlag::LuauUnifyFreeIntersectNegation && subIntersection)
+    {
+        if (std::optional<UnifyResult> result = unifyFreeIntersectNegation(subIntersection, superTy))
+            return *result;
+    }
+
+    if (superUnion)
         return unify_(subTy, superUnion);
 
     if (subIntersection && superIntersection)
@@ -522,6 +580,57 @@ UnifyResult Unifier2::unify_(const IntersectionType* subIntersection, TypeId sup
         result &= unify_(subPart, superTy);
 
     return result;
+}
+
+std::optional<UnifyResult> Unifier2::unifyFreeIntersectNegation(const IntersectionType* subIntersection, TypeId superTy)
+{
+    TypeId freeTy = nullptr;
+    bool hasNegation = false;
+
+    for (TypeId part : subIntersection->parts)
+    {
+        part = follow(part);
+
+        if (auto subst = genericSubstitutions.find(part))
+            part = follow(*subst);
+
+        if (get<FreeType>(part))
+        {
+            if (freeTy)
+                return std::nullopt;
+
+            freeTy = part;
+        }
+        else if (get<NegationType>(part))
+        {
+            hasNegation = true;
+        }
+        else
+        {
+            return std::nullopt;
+        }
+    }
+
+    if (!freeTy || !hasNegation || !get<NeverType>(follow(get<FreeType>(freeTy)->lowerBound)) || hasUnsolvedType(superTy))
+        return std::nullopt;
+
+    TypeId widenedSuperTy = superTy;
+
+    for (TypeId part : subIntersection->parts)
+    {
+        if (const NegationType* negation = get<NegationType>(follow(part)))
+        {
+            if (hasUnsolvedType(negation->ty))
+                return std::nullopt;
+
+            widenedSuperTy = mkUnion(widenedSuperTy, negation->ty);
+        }
+    }
+
+    if (widenedSuperTy == superTy)
+        return std::nullopt;
+
+    return unify_(freeTy, widenedSuperTy);
 }
 
 UnifyResult Unifier2::unify_(TypeId subTy, const IntersectionType* superIntersection)
