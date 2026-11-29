@@ -741,6 +741,30 @@ struct TableMutationTracker : AstVisitor
         return true;
     }
 
+    bool visit(AstStatIf* node) override
+    {
+        if (node->conditionLocal)
+            markEscaped(node->condition);
+
+        return true;
+    }
+
+    bool visit(AstStatWhile* node) override
+    {
+        if (node->conditionLocal)
+            markEscaped(node->condition);
+
+        return true;
+    }
+
+    bool visit(AstExprIfElse* node) override
+    {
+        if (node->conditionLocal)
+            markEscaped(node->condition);
+
+        return true;
+    }
+
     bool visit(AstStatAssign* node) override
     {
         // RHS values that are table locals are being aliased

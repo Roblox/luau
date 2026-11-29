@@ -237,4 +237,14 @@ do
     assert(count == 2)
 end
 
+do
+    local t = { a = 1 }
+    local n = 0
+    while local u = n < 1 and t do
+        u.a = 2
+        n += 1
+    end
+    assert(t.a == 2)
+end
+
 return "OK"
