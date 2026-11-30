@@ -9,6 +9,8 @@
 
 using namespace Luau;
 
+LUAU_FASTFLAG(LuauNegatedMismatchNamesRelation)
+
 namespace
 {
 
@@ -52,6 +54,8 @@ TEST_CASE_FIXTURE(NegationFixture, "overlapping_negation_subtype_error")
 {
     if (FFlag::DebugLuauForceOldSolver)
         return;
+
+    ScopedFastFlag sff{FFlag::LuauNegatedMismatchNamesRelation, true};
 
     CheckResult result = check(R"(
         local a: Not<""> = ... :: string
@@ -99,6 +103,8 @@ TEST_CASE_FIXTURE(NegationFixture, "subtyping_path_is_valid_for_union")
     if (FFlag::DebugLuauForceOldSolver)
         return;
 
+    ScopedFastFlag sff{FFlag::LuauNegatedMismatchNamesRelation, true};
+
     CheckResult result = check(R"(
         local a: Not<false?> = false
     )");
@@ -116,6 +122,8 @@ TEST_CASE_FIXTURE(NegationFixture, "subtype_path_is_valid_for_intersections")
 {
     if (FFlag::DebugLuauForceOldSolver)
         return;
+
+    ScopedFastFlag sff{FFlag::LuauNegatedMismatchNamesRelation, true};
 
     CheckResult result = check(R"(
         type T = Not<unknown & boolean>

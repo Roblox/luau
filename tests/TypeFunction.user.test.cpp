@@ -13,6 +13,7 @@ using namespace Luau;
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_DYNAMIC_FASTINT(LuauTypeFunctionSerdeIterationLimit)
 LUAU_FASTFLAG(LuauEZAddBuiltins)
+LUAU_FASTFLAG(LuauNegatedMismatchNamesRelation)
 
 TEST_SUITE_BEGIN("UserDefinedTypeFunctionTests");
 
@@ -649,7 +650,7 @@ local function notok(idx: fail<number>): never return idx end
 
 TEST_CASE_FIXTURE(ExternTypeFixture, "udtf_negation_type_mismatch")
 {
-    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+    ScopedFastFlag sffs[] = {{FFlag::DebugLuauForceOldSolver, false}, {FFlag::LuauNegatedMismatchNamesRelation, true}};
 
     CheckResult result = check(R"(
         type function negate(ty)
@@ -668,7 +669,7 @@ TEST_CASE_FIXTURE(ExternTypeFixture, "udtf_negation_type_mismatch")
 
 TEST_CASE_FIXTURE(ExternTypeFixture, "udtf_negation_type_mismatch_in_union")
 {
-    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+    ScopedFastFlag sffs[] = {{FFlag::DebugLuauForceOldSolver, false}, {FFlag::LuauNegatedMismatchNamesRelation, true}};
 
     CheckResult result = check(R"(
         type function negate(ty)
@@ -688,7 +689,7 @@ TEST_CASE_FIXTURE(ExternTypeFixture, "udtf_negation_type_mismatch_in_union")
 
 TEST_CASE_FIXTURE(ExternTypeFixture, "udtf_actual_negation_type_mismatch")
 {
-    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+    ScopedFastFlag sffs[] = {{FFlag::DebugLuauForceOldSolver, false}, {FFlag::LuauNegatedMismatchNamesRelation, true}};
 
     CheckResult result = check(R"(
         type function negate(ty)

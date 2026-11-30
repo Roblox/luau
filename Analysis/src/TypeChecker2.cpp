@@ -44,6 +44,7 @@ LUAU_FASTFLAG(LuauOneBitAssumedConstraintTracking)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalAnalysis)
 LUAU_FASTFLAGVARIABLE(LuauTypeCheckGeneralizedIterationSoundness)
 LUAU_FASTFLAGVARIABLE(LuauTypeCheckUseNotIterable)
+LUAU_FASTFLAGVARIABLE(LuauNegatedMismatchNamesRelation)
 
 namespace Luau
 {
@@ -3582,9 +3583,19 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
             }
 
             if (superPath.enclosingNegation && !subPath.enclosingNegation)
-                reason << "`" << subLeafAsString << "` is not " << relation << " `" << toString(*superPath.enclosingNegation) << "`";
+            {
+                if (FFlag::LuauNegatedMismatchNamesRelation)
+                    reason << "`" << subLeafAsString << "` is not " << relation << " `" << toString(*superPath.enclosingNegation) << "`";
+                else
+                    reason << "`" << subLeafAsString << "` cannot be `" << toString(*superPath.enclosingNegation) << "`";
+            }
             else if (subPath.enclosingNegation && !superPath.enclosingNegation)
-                reason << "`" << toString(*subPath.enclosingNegation) << "` is not " << relation << " `" << superLeafAsString << "`";
+            {
+                if (FFlag::LuauNegatedMismatchNamesRelation)
+                    reason << "`" << toString(*subPath.enclosingNegation) << "` is not " << relation << " `" << superLeafAsString << "`";
+                else
+                    reason << "`" << toString(*subPath.enclosingNegation) << "` cannot be `" << superLeafAsString << "`";
+            }
             else if (subPath.prefix.empty() && superPath.prefix.empty())
                 reason << baseReason;
             else if (expectedReturnPack && actualReturnPack)

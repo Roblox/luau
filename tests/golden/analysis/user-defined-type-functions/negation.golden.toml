@@ -11,7 +11,7 @@ nonstrict = '''
 [flags-off]
 strict = '''
 ./analysis/user-defined-type-functions/negation.luau(5,27): TypeError: Expected this to be '~(false?)', but got 'false'; 
-`false` is not a subtype of `~(false?)`
+`false` cannot be `~(false?)`
 ./analysis/user-defined-type-functions/negation.luau(5,7): LocalUnused: Variable 'x' is never used; prefix with '_' to silence
 '''
 nonstrict = '''
