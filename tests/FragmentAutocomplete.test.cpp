@@ -5612,6 +5612,33 @@ TEST_CASE_FIXTURE(FragmentAutocompleteFixture, "fragment_ac_on_nonexistent_table
     );
 }
 
+TEST_CASE_FIXTURE(FragmentAutocompleteBuiltinsFixture, "fragment_autocomplete_type_function_types_library")
+{
+    const std::string source = R"(--!strict
+type function foo(a: type)
+    return a
+end
+)";
+
+    const std::string updated = R"(--!strict
+type function foo(a: type)
+    types.@1
+end
+)";
+
+    autocompleteFragmentInNewSolver(
+        source,
+        updated,
+        '1',
+        [](FragmentAutocompleteStatusResult& frag)
+        {
+            REQUIRE(frag.result);
+            CHECK_EQ(frag.result->acResults.context, AutocompleteContext::Property);
+            CHECK_EQ(frag.result->acResults.entryMap.count("singleton"), 1);
+        }
+    );
+}
+
 TEST_CASE_FIXTURE(FragmentAutocompleteBuiltinsFixture, "fragment_autocomplete_type_function_string_singleton_union")
 {
     const std::string source = R"(--!strict

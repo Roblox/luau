@@ -823,10 +823,10 @@ void cloneTypesFromFragment(
         }
     }
 
-    // Fifth  - prepopulate the globals here
+    // Fifth  - prepopulate globals from the enclosing scope, which can include a type function environment.
     for (const auto& [name, def] : f.globalDefsToPrePopulate)
     {
-        if (auto ty = staleModule->getModuleScope()->lookup(name))
+        if (auto ty = staleScope->lookup(name))
         {
             destScope->lvalueTypes[def] = Luau::cloneIncremental(*ty, *destArena, cloneState, destScope);
         }
