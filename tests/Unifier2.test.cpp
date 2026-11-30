@@ -137,7 +137,7 @@ TEST_CASE_FIXTURE(Unifier2Fixture, "unify_free_type_intersection_in_ub_from_unio
 {
     // TODO CLI-168953: `never` is incorrect here.
     // 'a
-    TypeId freeTy = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType});
+    TypeId freeTy = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType, Polarity::Negative});
     // 'a & ~(false?)
     TypeId subTy = arena.addType(IntersectionType{{freeTy, builtinTypes.truthyType}});
     // number?
@@ -182,9 +182,9 @@ TEST_CASE_FIXTURE(Unifier2Fixture, "unify_free_type_result_of_or_expr")
     // Except TODO CLI-168953: `string` is overly constraining here.
 
     // 'X
-    TypeId freeTyX = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType});
+    TypeId freeTyX = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType, Polarity::Negative});
     // 'Y
-    TypeId freeTyY = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType});
+    TypeId freeTyY = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType, Polarity::Negative});
 
     // 'X & ~(false?)
     TypeId orLhs = arena.addType(IntersectionType{{freeTyX, builtinTypes.truthyType}});

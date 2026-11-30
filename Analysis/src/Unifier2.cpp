@@ -611,7 +611,11 @@ std::optional<UnifyResult> Unifier2::unifyFreeIntersectNegation(const Intersecti
         }
     }
 
-    if (!freeTy || !hasNegation || !get<NeverType>(follow(get<FreeType>(freeTy)->lowerBound)) || hasUnsolvedType(superTy))
+    if (!freeTy || !hasNegation)
+        return std::nullopt;
+
+    const FreeType* free = get<FreeType>(freeTy);
+    if (free->polarity != Polarity::Negative || !get<NeverType>(follow(free->lowerBound)) || hasUnsolvedType(superTy))
         return std::nullopt;
 
     TypeId widenedSuperTy = superTy;

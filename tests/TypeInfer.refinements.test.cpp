@@ -960,7 +960,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "nonoptional_type_can_narrow_to_nil_if_sense_
     if (!FFlag::DebugLuauForceOldSolver)
     {
         CHECK("nil & string" == toString(requireTypeAtPosition({4, 24})));  // type(v) == "nil"
-        CHECK("string & ~nil" == toString(requireTypeAtPosition({6, 24}))); // type(v) ~= "nil"
+        if (FFlag::LuauUnifyFreeIntersectNegation)
+            CHECK("string" == toString(requireTypeAtPosition({6, 24})));
+        else
+            CHECK("string & ~nil" == toString(requireTypeAtPosition({6, 24}))); // type(v) ~= "nil"
     }
     else
     {
@@ -3467,10 +3470,7 @@ TEST_CASE_FIXTURE(Fixture, "unification_inferring_never_for_refined_param")
 
     // CLI-168953: `getItem` returning `never` is clearly incorrect.
 
-    if (FFlag::LuauUnifyFreeIntersectNegation)
-        CHECK_EQ("({ read getItem: (number) -> ((false | number)?, ...unknown) }, number) -> ()", toString(requireType("__removeItem")));
-    else
-        CHECK_EQ("({ read getItem: (number) -> (never, ...unknown) }, number) -> ()", toString(requireType("__removeItem")));
+    CHECK_EQ("({ read getItem: (number) -> (never, ...unknown) }, number) -> ()", toString(requireType("__removeItem")));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "if_local_narrows_to_truthy")

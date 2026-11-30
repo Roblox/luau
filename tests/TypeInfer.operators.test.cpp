@@ -1832,4 +1832,78 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "sorted_table_of_strings_used_as_map_keys")
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "truthy_refined_unannotated_arg_passed_to_string_param")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauUnifyFreeIntersectNegation, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function f(x)
+            if x then
+                return string.len(x)
+            end
+            return 0
+        end
+
+        local function g(x)
+            local y = x or error("missing")
+            return string.len(y)
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "truthy_refined_unannotated_arg_passed_to_union_param")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauUnifyFreeIntersectNegation, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function takes(v: string | number)
+        end
+
+        local function f(x)
+            if x then
+                takes(x)
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_unannotated_table_param_keeps_element_type")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::LuauUnifyFreeIntersectNegation, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function total(list)
+            local n = 0
+            for _, v in list do
+                if v then
+                    n += string.len(v)
+                end
+            end
+            return n
+        end
+
+        local names: { string } = { "a", "b" }
+        total(names)
+        total({ "x", "y" })
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_SUITE_END();

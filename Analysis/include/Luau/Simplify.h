@@ -13,6 +13,7 @@
 namespace Luau
 {
 
+class AstExpr;
 struct TypeArena;
 
 struct SimplifyResult
@@ -33,6 +34,14 @@ SimplifyResult simplifyIntersectWithTruthy(NotNull<BuiltinTypes> builtinTypes, N
 SimplifyResult simplifyIntersectWithFalsy(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena, TypeId target);
 
 SimplifyResult simplifyWithUnionOfNegation(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena, TypeId target, TypeId toBeNegated);
+
+std::optional<TypeId> simplifyNegatedIntersection(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena, TypeId ty);
+
+void bindSimplifiedNegatedIntersections(
+    NotNull<BuiltinTypes> builtinTypes,
+    NotNull<TypeArena> arena,
+    const DenseHashMap<const AstExpr*, TypeId>& types
+);
 
 std::optional<TypeId> intersectWithSimpleDiscriminant(
     NotNull<BuiltinTypes> builtinTypes,

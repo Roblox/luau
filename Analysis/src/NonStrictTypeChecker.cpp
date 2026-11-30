@@ -25,6 +25,7 @@ LUAU_FASTFLAG(DebugLuauMagicTypes)
 LUAU_FASTINTVARIABLE(LuauNonStrictTypeCheckerRecursionLimit, 300)
 LUAU_FASTFLAGVARIABLE(LuauAddRecursionCounterToNonStrictTypeChecker)
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
+LUAU_FASTFLAG(LuauUnifyFreeIntersectNegation)
 
 namespace Luau
 {
@@ -1353,6 +1354,9 @@ void checkNonStrict(
 )
 {
     LUAU_TIMETRACE_SCOPE("checkNonStrict", "Typechecking");
+
+    if (FFlag::LuauUnifyFreeIntersectNegation)
+        bindSimplifiedNegatedIntersections(builtinTypes, NotNull{module->internalTypes.get()}, module->astTypes);
 
     NonStrictTypeChecker typeChecker{NotNull{module->internalTypes.get()}, builtinTypes, typeFunctionRuntime, ice, unifierState, dfg, limits, module};
     typeChecker.visit(sourceModule.root);
