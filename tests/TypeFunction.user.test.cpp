@@ -662,7 +662,7 @@ TEST_CASE_FIXTURE(ExternTypeFixture, "udtf_negation_type_mismatch")
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK(
         toString(result.errors[0]) == "Expected this to be '~number', but got 'number'; \n"
-                                      "`number` cannot be `~number`"
+                                      "`number` is not a subtype of `~number`"
     );
 }
 
@@ -682,7 +682,7 @@ TEST_CASE_FIXTURE(ExternTypeFixture, "udtf_negation_type_mismatch_in_union")
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK(
         toString(result.errors[0]) == "Expected this to be '~number', but got 'number | string'; \n"
-                                      "`number` cannot be `~number`"
+                                      "`number` is not a subtype of `~number`"
     );
 }
 
@@ -702,7 +702,7 @@ TEST_CASE_FIXTURE(ExternTypeFixture, "udtf_actual_negation_type_mismatch")
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK(
         toString(result.errors[0]) == "Expected this to be 'number', but got '~number'; \n"
-                                      "`~number` cannot be `number`"
+                                      "`~number` is not a subtype of `number`"
     );
 }
 

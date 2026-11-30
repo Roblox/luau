@@ -3582,9 +3582,9 @@ Reasonings TypeChecker2::explainReasonings_(TID subTy, TID superTy, Location loc
             }
 
             if (superPath.enclosingNegation && !subPath.enclosingNegation)
-                reason << "`" << subLeafAsString << "` cannot be `" << toString(*superPath.enclosingNegation) << "`";
+                reason << "`" << subLeafAsString << "` is not " << relation << " `" << toString(*superPath.enclosingNegation) << "`";
             else if (subPath.enclosingNegation && !superPath.enclosingNegation)
-                reason << "`" << toString(*subPath.enclosingNegation) << "` cannot be `" << superLeafAsString << "`";
+                reason << "`" << toString(*subPath.enclosingNegation) << "` is not " << relation << " `" << superLeafAsString << "`";
             else if (subPath.prefix.empty() && superPath.prefix.empty())
                 reason << baseReason;
             else if (expectedReturnPack && actualReturnPack)

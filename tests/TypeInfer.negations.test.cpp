@@ -48,6 +48,23 @@ TEST_CASE_FIXTURE(NegationFixture, "string_is_not_a_subtype_of_negated_string")
     LUAU_REQUIRE_ERROR_COUNT(1, result);
 }
 
+TEST_CASE_FIXTURE(NegationFixture, "overlapping_negation_subtype_error")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        local a: Not<""> = ... :: string
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(
+        "Expected this to be '~\"\"', but got 'string'; \n"
+        "`string` is not a subtype of `~\"\"`",
+        toString(result.errors[0])
+    );
+}
+
 TEST_CASE_FIXTURE(Fixture, "cofinite_strings_can_be_compared_for_equality")
 {
     CheckResult result = check(R"(
@@ -89,8 +106,8 @@ TEST_CASE_FIXTURE(NegationFixture, "subtyping_path_is_valid_for_union")
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     const std::string error = toString(result.errors[0]);
     CHECK_EQ(
-        error == "Expected this to be '~(false?)', but got 'false'; \n`false` cannot be `~(false?)`" ||
-            error == "Expected this to be '~(false?)', but got 'boolean'; \n`boolean` cannot be `~(false?)`",
+        error == "Expected this to be '~(false?)', but got 'false'; \n`false` is not a subtype of `~(false?)`" ||
+            error == "Expected this to be '~(false?)', but got 'boolean'; \n`boolean` is not a subtype of `~(false?)`",
         true
     );
 }
@@ -108,7 +125,7 @@ TEST_CASE_FIXTURE(NegationFixture, "subtype_path_is_valid_for_intersections")
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK_EQ(
         "Expected this to be '~(boolean & unknown)', but got 'boolean'; \n"
-        "`boolean` cannot be `~(boolean & unknown)`",
+        "`boolean` is not a subtype of `~(boolean & unknown)`",
         toString(result.errors[0])
     );
 }
