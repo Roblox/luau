@@ -3,7 +3,9 @@
 
 #include "Luau/ConstraintSolver.h"
 #include "Luau/NotNull.h"
+#include "Luau/Parser.h"
 #include "Luau/Type.h"
+#include "Luau/TypeFunctionReductionGuesser.h"
 
 #include "ExternTypeFixture.h"
 #include "Fixture.h"
@@ -1822,6 +1824,33 @@ TEST_CASE_FIXTURE(TFFixture, "a_type_function_parameterized_on_generics_is_solve
     REQUIRE(tfit);
 
     CHECK(tfit->state == TypeFunctionInstanceState::Solved);
+}
+
+TEST_CASE_FIXTURE(TFFixture, "type_function_annotation_guess_checks_which_generics_are_used")
+{
+    Allocator astAllocator;
+    AstNameTable names(astAllocator);
+    const char source[] = "function(a, b) end";
+    auto parsed = Parser::parseExpr(source, sizeof(source) - 1, names, astAllocator);
+    REQUIRE(parsed.errors.empty());
+    REQUIRE(parsed.root);
+    auto function = parsed.root->as<AstExprFunction>();
+    REQUIRE(function);
+
+    TypeId a = arena->addType(GenericType{"A", Polarity::Negative});
+    TypeId b = arena->addType(GenericType{"B", Polarity::Negative});
+    TypeId numberType = getBuiltins()->numberType;
+    FunctionType functionType{arena->addTypePack({a, b}), getBuiltins()->emptyTypePack};
+    functionType.generics = {a, b};
+
+    TypeId allGenericsUsed = arena->addType(TypeFunctionInstanceType{getBuiltinTypeFunctions()->addFunc, {a, b}});
+    TypeId missingGeneric = arena->addType(TypeFunctionInstanceType{getBuiltinTypeFunctions()->addFunc, {a, numberType}});
+    TypeFunctionReductionGuesser guesser{arena, getBuiltins(), NotNull{&normalizer}};
+
+    CHECK_FALSE(guesser.guessTypeFunctionReductionForFunctionExpr(*function, &functionType, allGenericsUsed).shouldRecommendAnnotation);
+    auto guess = guesser.guessTypeFunctionReductionForFunctionExpr(*function, &functionType, missingGeneric);
+    CHECK(guess.shouldRecommendAnnotation);
+    CHECK(guess.guessedReturnType == numberType);
 }
 
 TEST_CASE_FIXTURE(TFFixture, "a_tf_parameterized_on_a_solved_tf_is_solved")

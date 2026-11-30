@@ -81,7 +81,7 @@ bool TypeFunctionReductionGuesser::isFunctionGenericsSaturated(const FunctionTyp
     bool sameSize = ftv.generics.size() == argsUsed.size();
     bool allGenericsAppear = true;
     for (auto gt : ftv.generics)
-        allGenericsAppear = allGenericsAppear || argsUsed.contains(gt);
+        allGenericsAppear = allGenericsAppear && argsUsed.contains(gt);
     return sameSize && allGenericsAppear;
 }
 
