@@ -2137,6 +2137,23 @@ local function ok(idx: get<>): false return idx end
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "udtf_table_equality_compares_property_names")
+{
+    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        type function Eq(lhs, rhs)
+            return types.singleton(lhs == rhs)
+        end
+
+        local function differentNames(value: Eq<{ x: number }, { y: number }>): false return value end
+        local function nestedDifferentNames(value: Eq<{ p: { x: number } }, { p: { y: number } }>): false return value end
+        local function sameProperties(value: Eq<{ x: number, y: string }, { y: string, x: number }>): true return value end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(ExternTypeFixture, "udtf_generic_api_error_1")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};

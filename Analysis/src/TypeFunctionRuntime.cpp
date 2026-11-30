@@ -2242,6 +2242,9 @@ bool areEqual(AreEqualState& seen, const TypeFunctionTableType& lhs, const TypeF
 
     while (l != lhs.props.end())
     {
+        if (l->first != r->first)
+            return false;
+
         if ((l->second.readTy && !r->second.readTy) || (!l->second.readTy && r->second.readTy))
             return false;
 
