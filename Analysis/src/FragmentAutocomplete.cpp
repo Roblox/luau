@@ -34,6 +34,7 @@ LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 LUAU_FASTFLAG(LuauExperimentalIfLocalAnalysis)
 LUAU_FASTFLAG(LuauCyclicRequireTypeInference)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteIfSlurpsCond)
+LUAU_FASTFLAGVARIABLE(LuauFragmentGlobalsFromEnclosingScope)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalAnalysis)
 
 namespace Luau
@@ -826,7 +827,8 @@ void cloneTypesFromFragment(
     // Fifth  - prepopulate globals from the enclosing scope, which can include a type function environment.
     for (const auto& [name, def] : f.globalDefsToPrePopulate)
     {
-        if (auto ty = staleScope->lookup(name))
+        const Scope* globalScope = FFlag::LuauFragmentGlobalsFromEnclosingScope ? staleScope : staleModule->getModuleScope().get();
+        if (auto ty = globalScope->lookup(name))
         {
             destScope->lvalueTypes[def] = Luau::cloneIncremental(*ty, *destArena, cloneState, destScope);
         }

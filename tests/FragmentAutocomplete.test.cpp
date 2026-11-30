@@ -26,6 +26,7 @@ LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuauAutocompleteIfSlurpsCond)
+LUAU_FASTFLAG(LuauFragmentGlobalsFromEnclosingScope)
 LUAU_FASTFLAG(LuauExperimentalIfLocalSyntax)
 LUAU_FASTFLAG(LuauExperimentalIfLocalAnalysis)
 LUAU_FASTFLAG(LuauRefactorAutocompleteAncestry)
@@ -5614,6 +5615,8 @@ TEST_CASE_FIXTURE(FragmentAutocompleteFixture, "fragment_ac_on_nonexistent_table
 
 TEST_CASE_FIXTURE(FragmentAutocompleteBuiltinsFixture, "fragment_autocomplete_type_function_types_library")
 {
+    ScopedFastFlag sff{FFlag::LuauFragmentGlobalsFromEnclosingScope, true};
+
     const std::string source = R"(--!strict
 type function foo(a: type)
     return a
