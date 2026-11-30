@@ -12,6 +12,7 @@ using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuauBufferVectorLibrary)
+LUAU_FASTFLAG(LuauSelectPastEndReturnsEmptyPack)
 
 TEST_SUITE_BEGIN("BuiltinTests");
 
@@ -814,6 +815,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "select_past_end_returns_empty_pack")
 {
     if (FFlag::DebugLuauForceOldSolver)
         return;
+
+    ScopedFastFlag sff{FFlag::LuauSelectPastEndReturnsEmptyPack, true};
 
     CheckResult result = check(R"(
         print(select(1))

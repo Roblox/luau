@@ -26,6 +26,7 @@
 
 LUAU_FASTFLAG(LuauCyclicRequireTypeInference)
 LUAU_FASTFLAG(LuauDoesCallErrorUnwrapsGroups)
+LUAU_FASTFLAGVARIABLE(LuauSelectPastEndReturnsEmptyPack)
 
 /** FIXME: Many of these type definitions are not quite completely accurate.
  *
@@ -1361,8 +1362,10 @@ bool MagicSelect::infer(const MagicFunctionCallContext& context)
                 TypePackId resTypePack = context.solver->arena->addTypePack({std::move(res), tail});
                 asMutable(context.result)->ty.emplace<BoundTypePack>(resTypePack);
             }
-            else
+            else if (FFlag::LuauSelectPastEndReturnsEmptyPack)
                 asMutable(context.result)->ty.emplace<BoundTypePack>(tail.value_or(context.solver->builtinTypes->emptyTypePack));
+            else if (tail)
+                asMutable(context.result)->ty.emplace<BoundTypePack>(*tail);
 
             return true;
         }
