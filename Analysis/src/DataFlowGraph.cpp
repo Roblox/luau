@@ -14,6 +14,7 @@ LUAU_FASTFLAG(DebugLuauFreezeArena)
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 LUAU_FASTFLAG(LuauExperimentalIfLocalAnalysis)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalAnalysis)
+LUAU_FASTFLAG(LuauBanGlobalsInTypeFunctions)
 
 namespace Luau
 {
@@ -388,23 +389,6 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatBlock* b)
 
 ControlFlow DataFlowGraphBuilder::visitBlockWithoutChildScope(AstStatBlock* b)
 {
-    // Classes are hoisted and so can be referred to before their declaration.
-    // Before we do anything, quickly zip through any classes and preallocate
-    // DefIds for them.
-    if (FFlag::DebugLuauUserDefinedClasses)
-    {
-        for (AstStat* stat : b->body)
-        {
-            if (auto d = stat->as<AstStatClass>())
-            {
-                DefId def = defArena->freshCell(d->name, d->name->location);
-                graph.localDefs[d->name] = def;
-                currentScope()->bindings[d->name] = def;
-                captures[d->name].allVersions.push_back(def);
-            }
-        }
-    }
-
     std::optional<ControlFlow> firstControlFlow;
     for (AstStat* stat : b->body)
     {
@@ -848,12 +832,65 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatTypeAlias* t)
 
 ControlFlow DataFlowGraphBuilder::visit(AstStatTypeFunction* f)
 {
-    DfgScope* unreachable = makeChildScope();
-    PushScope ps{scopeStack, unreachable};
+    if (FFlag::LuauBanGlobalsInTypeFunctions)
+    {
+        // !!! Warning, a challenger approaches !!!
+        //
+        // Type functions exist in an *entirely* different environment from
+        // other values:
+        //  - Normal globals and upvalues cannot be accessed, and the global
+        //    environment is frozen.
+        //  - We conspire to have type aliases be accessible as globals from
+        //    each environment, plus libraries like `types` and helper
+        //    functions like pcall.
+        //
+        // This matters because sharing state would mean that the globals
+        // referenced inside type functions would appear to be part of the
+        // "same" value, which is not true, for example:
+        //
+        //      do
+        //        type F = number
+        //        type function f()
+        //            return F
+        //        end
+        //      end
+        //
+        //      do
+        //        type F = string
+        //        type function f()
+        //            return F
+        //        end
+        //      end
+        //
+        // ... the two `F`s here are actually _entirely disjoint values_. They
+        // don't refer to the same global!
+        //
+        // In the model where aliases are rendered as globals inside type
+        // functions, which is what we do to support actually _running_ user
+        // defined type functions, then our best bet is to to stub out the
+        // environment for type functions like so.
+        ScopeStack temp{scopes.front().get()};
+        DenseHashMap<Symbol, FunctionCapture> tempCaptures;
+        std::swap(temp, scopeStack);
+        std::swap(tempCaptures, captures);
+        {
+            DfgScope* unreachable = makeChildScope();
+            PushScope ps{scopeStack, unreachable};
+            visitExpr(f->body);
+        }
+        std::swap(temp, scopeStack);
+        std::swap(tempCaptures, captures);
+        return ControlFlow::None;
+    }
+    else
+    {
+        DfgScope* unreachable = makeChildScope();
+        PushScope ps{scopeStack, unreachable};
 
-    visitExpr(f->body);
+        visitExpr(f->body);
 
-    return ControlFlow::None;
+        return ControlFlow::None;
+    }
 }
 
 ControlFlow DataFlowGraphBuilder::visit(AstStatDeclareGlobal* d)
@@ -904,8 +941,19 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatClass* d)
 {
     LUAU_ASSERT(FFlag::DebugLuauUserDefinedClasses);
 
+    // In `class A extends A`, the second `A` should refer to existing names, so we visit it first
     if (d->super)
         visitExpr(d->super);
+
+    if (d->declModifier == AstStatClass::DeclModifier::None)
+        visitLValue(d->exprName, defArena->freshCell(Symbol{}, d->exprName->location));
+    else
+    {
+        DefId def = defArena->freshCell(d->localName, d->localName->location);
+        graph.localDefs[d->localName] = def;
+        currentScope()->bindings[d->localName] = def;
+        captures[d->localName].allVersions.push_back(def);
+    }
 
     for (const auto& member : d->members)
     {
@@ -960,8 +1008,6 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExpr* e)
         else if (auto c = e->as<AstExprConstantBool>())
             return {defArena->freshCell(Symbol{}, c->location), nullptr}; // ok
         else if (auto c = e->as<AstExprConstantNumber>())
-            return {defArena->freshCell(Symbol{}, c->location), nullptr}; // ok
-        else if (auto c = e->as<AstExprConstantInteger>())
             return {defArena->freshCell(Symbol{}, c->location), nullptr}; // ok
         else if (auto c = e->as<AstExprConstantString>())
             return {defArena->freshCell(Symbol{}, c->location), nullptr}; // ok

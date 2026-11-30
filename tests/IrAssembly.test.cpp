@@ -9,8 +9,6 @@
 
 #include <regex>
 
-LUAU_FASTFLAG(LuauCodegenImprovedExitSync)
-
 using namespace Luau::CodeGen;
 
 static void stripLinesContaining(std::string& text, const char* needle)
@@ -112,7 +110,6 @@ public:
     int tnil = parseTagName("tnil");
     int tboolean = parseTagName("tboolean");
     int tnumber = parseTagName("tnumber");
-    int tinteger = parseTagName("tinteger");
     int tvector = parseTagName("tvector");
     int tstring = parseTagName("tstring");
     int ttable = parseTagName("ttable");
@@ -656,8 +653,6 @@ bb_2:
 
 TEST_CASE_FIXTURE(IrAssemblyFixture, "ExitSyncRestoreConflictedRegisters")
 {
-    ScopedFastFlag luauCodegenImprovedExitSync{FFlag::LuauCodegenImprovedExitSync, true};
-
     options.includeOutlinedCode = true;
     options.includeRegSpills = true;
 
@@ -730,8 +725,6 @@ bb_exit_1:
 
 TEST_CASE_FIXTURE(IrAssemblyFixture, "ExitSyncRestoreConflictedDependent")
 {
-    ScopedFastFlag luauCodegenImprovedExitSync{FFlag::LuauCodegenImprovedExitSync, true};
-
     options.includeOutlinedCode = true;
     options.includeRegSpills = true;
 

@@ -25,7 +25,6 @@ LUAU_FASTINT(LuauParseErrorLimit)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
-LUAU_FASTFLAG(LuauFragmentACLocalAutocompleteFix)
 LUAU_FASTFLAG(LuauAutocompleteIfSlurpsCond)
 LUAU_FASTFLAG(LuauExperimentalIfLocalSyntax)
 LUAU_FASTFLAG(LuauExperimentalIfLocalAnalysis)
@@ -1673,8 +1672,6 @@ TEST_SUITE_BEGIN("FragmentAutocompleteTests");
 
 TEST_CASE_FIXTURE(FragmentAutocompleteFixture, "multiple_fragment_autocomplete")
 {
-    DOES_NOT_PASS_WITH_EXACT_TABLES();
-
     ToStringOptions opt;
     opt.exhaustive = true;
     opt.exhaustive = true;
@@ -2559,7 +2556,6 @@ end
 
 TEST_CASE_FIXTURE(FragmentAutocompleteFixture, "local_inside_of_function_parameter")
 {
-    ScopedFastFlag sff{FFlag::LuauFragmentACLocalAutocompleteFix, true};
     const std::string source = R"(--!strict
 type Foo = { x: number, y: string }
 
@@ -3095,8 +3091,6 @@ end)
 
 TEST_CASE_FIXTURE(FragmentAutocompleteFixture, "fragment_autocomplete_ensures_memory_isolation")
 {
-    DOES_NOT_PASS_WITH_EXACT_TABLES();
-
     ToStringOptions opt;
     opt.exhaustive = true;
     opt.exhaustive = true;
