@@ -18,6 +18,7 @@ LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_DYNAMIC_FASTINT(LuauTypeFamilyApplicationCartesianProductLimit)
 LUAU_FASTFLAG(DebugLuauAssertOnForcedConstraint)
 LUAU_FASTFLAG(LuauReduceTypeFunctionToSyntheticError)
+LUAU_FASTFLAG(LuauReductionGuesserRequiresAllGenerics)
 
 struct TypeFunctionFixture : Fixture
 {
@@ -1828,6 +1829,8 @@ TEST_CASE_FIXTURE(TFFixture, "a_type_function_parameterized_on_generics_is_solve
 
 TEST_CASE_FIXTURE(TFFixture, "type_function_annotation_guess_checks_which_generics_are_used")
 {
+    ScopedFastFlag sff{FFlag::LuauReductionGuesserRequiresAllGenerics, true};
+
     Allocator astAllocator;
     AstNameTable names(astAllocator);
     const char source[] = "function(a, b) end";
