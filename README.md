@@ -67,9 +67,9 @@ To gain advantage of many performance improvements, it's highly recommended to u
 
 # Testing
 
-Luau has an internal test suite; in CMake builds, it is split into two targets, `Luau.UnitTest` (for the bytecode compiler and type checker/linter tests) and `Luau.Conformance` (for the VM tests). The unit tests are written in C++, whereas the conformance tests are largely written in Luau (see `tests/conformance`).
+In CMake builds, `Luau.UnitTest` covers the bytecode compiler, type checker, and linter, and `Luau.Conformance` covers the VM. The unit tests are written in C++, and the conformance tests are largely written in Luau (see `tests/conformance`).
 
-Makefile builds combine both into a single target that can be run via `make test`.
+`make test` runs both suites and the CLI golden tests. To run just the golden tests, use `make golden` or `cmake --build <build-dir> --target Luau.GoldenTest`. The golden tests require Python 3.11 or newer. See the [golden test guide](tools/golden/golden.md) for running individual cases and updating snapshots.
 
 # Dependencies
 

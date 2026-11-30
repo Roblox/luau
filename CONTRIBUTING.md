@@ -43,7 +43,7 @@ Within the VM component, the code style is different - we expect `lua_` or `luaX
 ## Testing
 
 All pull requests will run through a continuous integration pipeline using GitHub Actions that will run the built-in unit tests and integration tests on Windows, macOS and Linux.
-You can run the tests yourself using `make test` or using `cmake` to build `Luau.UnitTest` and `Luau.Conformance` and run them.
+See [Testing](README.md#testing) for local test commands and the CLI golden test requirements.
 
 When making code changes please try to make sure they are covered by an existing test or add a new test accordingly.
 
