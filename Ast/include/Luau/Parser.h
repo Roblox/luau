@@ -92,6 +92,13 @@ private:
     struct Name;
     struct Binding;
 
+    // Distinguishes between attributes on regular functions and attributes on class methods
+    enum class AttributeContext
+    {
+        Default,
+        ClassMethod,
+    };
+
     Parser(const char* buffer, std::size_t bufferSize, AstNameTable& names, Allocator& allocator, const ParseOptions& options);
 
     bool blockFollow(const Lexeme& l);
@@ -167,7 +174,8 @@ private:
         Location loc,
         const char* attributeName,
         const TempVector<AstAttr*>& attributes,
-        const AstArray<AstExpr*>& args
+        const AstArray<AstExpr*>& args,
+        AttributeContext context
     );
 
     Location getAttributeStartLocation(
@@ -177,13 +185,13 @@ private:
     );
 
     // attrlist = '@[' parattr {',' parattr} ']'
-    void parseAttrList(TempVector<AstAttr*>& attributes, TempVector<CstAttrList*>* cstAttrLists);
+    void parseAttrList(TempVector<AstAttr*>& attributes, TempVector<CstAttrList*>* cstAttrLists, AttributeContext context);
 
     // attribute ::= '@' NAME | attrlist
-    void parseAttribute(TempVector<AstAttr*>& attribute);
+    void parseAttribute(TempVector<AstAttr*>& attribute, AttributeContext context);
 
     // attributes ::= {attribute}
-    AstArray<AstAttr*> parseAttributes(TempVector<CstAttrList*>* cstAttrLists = nullptr);
+    AstArray<AstAttr*> parseAttributes(TempVector<CstAttrList*>* cstAttrLists = nullptr, AttributeContext context = AttributeContext::Default);
 
     // attributes local function Name funcbody
     // attributes function funcname funcbody
