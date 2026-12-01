@@ -4621,6 +4621,123 @@ TEST_CASE_FIXTURE(Fixture, "class_private_method")
     CHECK(unqualified->access == AstClassAccess::Public);
 }
 
+TEST_CASE_FIXTURE(Fixture, "class_method_attributes")
+{
+    ScopedFastFlag classes{FFlag::DebugLuauUserDefinedClasses, true};
+
+    ParseResult result = tryParse(R"(
+        class Point
+            @checked
+            public function checkedMethod(self) end
+
+            @[deprecated{ reason = "Use another method" }]
+            private function _deprecatedMethod() end
+
+            @native
+            function nativeMethod(self) end
+        end
+    )");
+
+    REQUIRE(result.errors.empty());
+
+    REQUIRE_EQ(1, result.root->body.size);
+    const AstStatClass* cls = result.root->body.data[0]->as<AstStatClass>();
+    REQUIRE(cls);
+    REQUIRE_EQ(3, cls->members.size);
+
+    auto checked = cls->members.data[0].get_if<AstClassMethod>();
+    REQUIRE(checked);
+    CHECK_EQ(1, checked->function->attributes.size);
+    CHECK(checked->function->hasAttribute(AstAttr::Type::Checked));
+
+    auto deprecated = cls->members.data[1].get_if<AstClassMethod>();
+    REQUIRE(deprecated);
+    CHECK_EQ(1, deprecated->function->attributes.size);
+    CHECK(deprecated->function->hasAttribute(AstAttr::Type::Deprecated));
+
+    auto native = cls->members.data[2].get_if<AstClassMethod>();
+    REQUIRE(native);
+    CHECK_EQ(1, native->function->attributes.size);
+    CHECK(native->function->hasAttribute(AstAttr::Type::Native));
+}
+
+TEST_CASE_FIXTURE(Fixture, "class_method_attribute_errors")
+{
+    ScopedFastFlag _{FFlag::DebugLuauUserDefinedClasses, true};
+
+    ParseResult result = tryParse(R"(
+        class Point
+            @native public x
+        end
+    )");
+
+    REQUIRE_EQ(1, result.errors.size());
+    CHECK_EQ(
+        result.errors[0].getMessage(),
+        "Expected 'function' after public declaration with attribute, but got 'x' instead"
+    );
+
+    result = tryParse(R"(
+        class Point
+            @native private _x
+        end
+    )");
+
+    REQUIRE_EQ(1, result.errors.size());
+    CHECK_EQ(
+        result.errors[0].getMessage(),
+        "Expected 'function' after private declaration with attribute, but got '_x' instead"
+    );
+
+    result = tryParse(R"(
+        class Point
+            public @native function doSomethingExpensive(self) end
+        end
+    )");
+
+    REQUIRE_EQ(1, result.errors.size());
+    CHECK_EQ(result.errors[0].getMessage(), "Attributes must precede qualifiers");
+
+    REQUIRE_EQ(1, result.root->body.size);
+    const AstStatClass* cls = result.root->body.data[0]->as<AstStatClass>();
+    REQUIRE(cls);
+    REQUIRE_EQ(1, cls->members.size);
+
+    auto method = cls->members.data[0].get_if<AstClassMethod>();
+    REQUIRE(method);
+    CHECK_EQ(0, method->function->attributes.size);
+}
+
+TEST_CASE_FIXTURE(Fixture, "class_recovery_attribute_without_method")
+{
+    ScopedFastFlag _{FFlag::DebugLuauUserDefinedClasses, true};
+
+    ParseResult result = tryParse(R"(
+        class A
+            @native
+        end
+
+        local a = 1
+    )");
+
+    REQUIRE_EQ(1, result.errors.size());
+    CHECK_EQ(
+        result.errors[0].getMessage(),
+        "Expected 'function', 'public function' or 'private function' after attribute, but got 'end' instead"
+    );
+
+    REQUIRE_EQ(2, result.root->body.size);
+
+    const AstStatClass* cls = result.root->body.data[0]->as<AstStatClass>();
+    REQUIRE(cls);
+    CHECK_EQ(0, cls->members.size);
+
+    const AstStatLocal* local = result.root->body.data[1]->as<AstStatLocal>();
+    REQUIRE(local);
+    REQUIRE_EQ(1, local->vars.size);
+    CHECK(local->vars.data[0]->name == "a");
+}
+
 TEST_CASE_FIXTURE(Fixture, "class_private_field_access")
 {
     ScopedFastFlag _{FFlag::DebugLuauUserDefinedClasses, true};
