@@ -631,6 +631,7 @@ if(TARGET Luau.CLI.Test)
         tests/RegisterCallbacks.cpp
         tests/Repl.test.cpp
         tests/RequireByString.test.cpp
+        tests/RequireMemory.test.cpp
         tests/main.cpp)
 endif()
 
@@ -639,6 +640,7 @@ if(TARGET Luau.Require)
     target_sources(Luau.Require PRIVATE
     # Public headers
     Require/include/Luau/Require.h
+    Require/include/Luau/RequireMemory.h
     Require/include/Luau/RequireNavigator.h
 
     # Internal headers
@@ -653,6 +655,7 @@ if(TARGET Luau.Require)
     Require/src/PathUtilities.cpp
     Require/src/Require.cpp
     Require/src/RequireImpl.cpp
+    Require/src/RequireMemory.cpp
     Require/src/RequireNavigator.cpp)
 endif()
 
