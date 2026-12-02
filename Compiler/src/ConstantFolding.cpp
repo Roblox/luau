@@ -11,6 +11,7 @@
 
 LUAU_FASTFLAG(LuauExperimentalIfLocalSyntax)
 LUAU_FASTFLAGVARIABLE(LuauCompileTableFoldFix)
+LUAU_FASTFLAGVARIABLE(LuauCompileTableFoldConditionLocals)
 
 namespace Luau
 {
@@ -737,6 +738,30 @@ struct TableMutationTracker : AstVisitor
         // Aliasing a table reference marks the source as escaped
         for (size_t i = 0; i < node->values.size && i < node->vars.size; ++i)
             markEscaped(node->values.data[i]);
+
+        return true;
+    }
+
+    bool visit(AstStatIf* node) override
+    {
+        if (FFlag::LuauCompileTableFoldConditionLocals && node->conditionLocal)
+            markEscaped(node->condition);
+
+        return true;
+    }
+
+    bool visit(AstStatWhile* node) override
+    {
+        if (FFlag::LuauCompileTableFoldConditionLocals && node->conditionLocal)
+            markEscaped(node->condition);
+
+        return true;
+    }
+
+    bool visit(AstExprIfElse* node) override
+    {
+        if (FFlag::LuauCompileTableFoldConditionLocals && node->conditionLocal)
+            markEscaped(node->condition);
 
         return true;
     }
