@@ -11,6 +11,7 @@
 
 LUAU_FASTFLAG(LuauExperimentalIfLocalSyntax)
 LUAU_FASTFLAGVARIABLE(LuauCompileTableFoldFix)
+LUAU_FASTFLAGVARIABLE(LuauCompileTableFoldConditionLocals)
 
 namespace Luau
 {
@@ -743,7 +744,7 @@ struct TableMutationTracker : AstVisitor
 
     bool visit(AstStatIf* node) override
     {
-        if (node->conditionLocal)
+        if (FFlag::LuauCompileTableFoldConditionLocals && node->conditionLocal)
             markEscaped(node->condition);
 
         return true;
@@ -751,7 +752,7 @@ struct TableMutationTracker : AstVisitor
 
     bool visit(AstStatWhile* node) override
     {
-        if (node->conditionLocal)
+        if (FFlag::LuauCompileTableFoldConditionLocals && node->conditionLocal)
             markEscaped(node->condition);
 
         return true;
@@ -759,7 +760,7 @@ struct TableMutationTracker : AstVisitor
 
     bool visit(AstExprIfElse* node) override
     {
-        if (node->conditionLocal)
+        if (FFlag::LuauCompileTableFoldConditionLocals && node->conditionLocal)
             markEscaped(node->condition);
 
         return true;
