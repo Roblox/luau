@@ -25,6 +25,7 @@ LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauRefactorStringSemanticSubtyping)
 LUAU_FASTFLAG(LuauDoesCallErrorUnwrapsGroups)
 LUAU_FASTFLAG(LuauTraverseScopeToFunction)
+LUAU_FASTFLAG(LuauFixGenericsSaturatedCheck)
 
 TEST_SUITE_BEGIN("TypeInferFunctions");
 
@@ -4751,6 +4752,44 @@ TEST_CASE_FIXTURE(Fixture, "extend_typepack_bound_indirection_preserves_referenc
             local n: number? = g()
         end
     )");
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "tf_suggest_annotations_when_a_generic_is_unused")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    ScopedFastFlag sff{FFlag::LuauFixGenericsSaturatedCheck, true};
+
+    CheckResult result = check(R"(
+        function f<T, U>(a: T, b: U)
+            return a + 1
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    auto err = get<ExplicitFunctionAnnotationRecommended>(result.errors[0]);
+    REQUIRE(err);
+    CHECK("number" == toString(err->recommendedReturn));
+    REQUIRE(err->recommendedArgs.size() == 1);
+    CHECK("a" == err->recommendedArgs[0].first);
+    CHECK("number" == toString(err->recommendedArgs[0].second));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "tf_no_suggested_annotations_when_every_generic_is_used")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    ScopedFastFlag sff{FFlag::LuauFixGenericsSaturatedCheck, true};
+
+    CheckResult result = check(R"(
+        function f<T, U>(a: T, b: U)
+            return a + b
+        end
+    )");
+
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 

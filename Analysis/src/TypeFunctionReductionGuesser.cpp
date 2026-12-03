@@ -13,6 +13,8 @@
 
 #include <optional>
 
+LUAU_FASTFLAGVARIABLE(LuauFixGenericsSaturatedCheck)
+
 namespace Luau
 {
 struct InstanceCollector2 : TypeOnceVisitor
@@ -81,7 +83,12 @@ bool TypeFunctionReductionGuesser::isFunctionGenericsSaturated(const FunctionTyp
     bool sameSize = ftv.generics.size() == argsUsed.size();
     bool allGenericsAppear = true;
     for (auto gt : ftv.generics)
-        allGenericsAppear = allGenericsAppear || argsUsed.contains(gt);
+    {
+        if (FFlag::LuauFixGenericsSaturatedCheck)
+            allGenericsAppear = allGenericsAppear && argsUsed.contains(gt);
+        else
+            allGenericsAppear = allGenericsAppear || argsUsed.contains(gt);
+    }
     return sameSize && allGenericsAppear;
 }
 
