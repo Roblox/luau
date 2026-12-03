@@ -2882,7 +2882,12 @@ TEST_CASE("NewUserdataOverflow")
     );
 
     CHECK(lua_pcall(L, 0, 0, 0) == LUA_ERRRUN);
-    CHECK(strcmp(lua_tostring(L, -1), "memory allocation error: block too big") == 0);
+
+    const char* errStr = lua_tostring(L, -1);
+    REQUIRE(errStr != nullptr);
+
+    std::string_view err = errStr;
+    CHECK(err.find("memory allocation error: userdata too big (exceeds maximum of ") == 0);
 }
 
 TEST_CASE("SandboxWithoutLibs")
