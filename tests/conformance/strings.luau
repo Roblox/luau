@@ -141,8 +141,11 @@ assert(pcall(function() return tostring(nothing()) end) == false)
 assert(pcall(rawtostring) == false)
 assert(pcall(function() return rawtostring(nothing()) end) == false)
 
--- rawtostring must reject userdata
-assert(not pcall(rawtostring, newproxy()))
+-- rawtostring must accept proxy userdata
+assert(pcall(rawtostring, newproxy()))
+
+-- rawtostring must reject host userdata
+assert(not pcall(rawtostring, hostuserdata))
 
 print('+')
 
