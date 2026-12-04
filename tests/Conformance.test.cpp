@@ -65,6 +65,7 @@ LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTFLAG(LuauBytecodeSlotAlloc)
 LUAU_FASTFLAG(LuauCodegenFastcallAnalysisLimit)
 LUAU_FASTFLAG(LuauCodegenMarkUsed)
+LUAU_FASTFLAG(LuauCompileTableFoldConditionLocals)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuauBufferVectorLibrary)
@@ -2881,7 +2882,12 @@ TEST_CASE("NewUserdataOverflow")
     );
 
     CHECK(lua_pcall(L, 0, 0, 0) == LUA_ERRRUN);
-    CHECK(strcmp(lua_tostring(L, -1), "memory allocation error: block too big") == 0);
+
+    const char* errStr = lua_tostring(L, -1);
+    REQUIRE(errStr != nullptr);
+
+    std::string_view err = errStr;
+    CHECK(err.find("memory allocation error: userdata too big (exceeds maximum of ") == 0);
 }
 
 TEST_CASE("SandboxWithoutLibs")
@@ -3696,13 +3702,13 @@ TEST_CASE("IfElseExpression")
 
 TEST_CASE("IfLocal")
 {
-    ScopedFastFlag sffs[] = {{FFlag::LuauExperimentalIfLocalSyntax, true}};
+    ScopedFastFlag sffs[] = {{FFlag::LuauExperimentalIfLocalSyntax, true}, {FFlag::LuauCompileTableFoldConditionLocals, true}};
     runConformance("iflocal.luau");
 }
 
 TEST_CASE("WhileLocal")
 {
-    ScopedFastFlag sffs[] = {{FFlag::LuauExperimentalWhileLocalSyntax, true}};
+    ScopedFastFlag sffs[] = {{FFlag::LuauExperimentalWhileLocalSyntax, true}, {FFlag::LuauCompileTableFoldConditionLocals, true}};
     runConformance("whilelocal.luau");
 }
 

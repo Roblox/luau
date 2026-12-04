@@ -522,4 +522,18 @@ do
     assert(if const then const == 3 else false)
 end
 
+do
+    local t = { a = 1 }
+    if local u = t then
+        u.a = 2
+    end
+    assert(t.a == 2)
+end
+
+do
+    local t = { a = 1 }
+    local _ = if local u = t then rawset(u, "a", 2) else nil
+    assert(t.a == 2)
+end
+
 return "OK"
