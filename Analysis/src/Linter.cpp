@@ -791,7 +791,8 @@ private:
 
     void reportUnusedLocal(AstLocal* local, const Local& info)
     {
-        if (local->name.value[0] == '_')
+        // Exported locals can be used by other modules
+        if (local->name.value[0] == '_' || local->isExported)
             return;
 
         if (info.function)
