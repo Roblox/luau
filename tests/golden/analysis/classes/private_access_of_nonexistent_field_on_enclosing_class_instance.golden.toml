@@ -1,0 +1,23 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_of_nonexistent_field_on_enclosing_class_instance.luau(11,23): TypeError: Attempt to access unknown private property '_dollars' on an instance of class 'Money'
+./analysis/classes/private_access_of_nonexistent_field_on_enclosing_class_instance.luau(12,25): TypeError: Attempt to access unknown private property '_dollars' on an instance of class 'Money'
+./analysis/classes/private_access_of_nonexistent_field_on_enclosing_class_instance.luau(13,9): TypeError: Attempt to access unknown private property '_round' on an instance of class 'Money'
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_of_nonexistent_field_on_enclosing_class_instance.luau:11: Attempt to access undefined private field
+stacktrace:
+'''
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_of_nonexistent_field_on_enclosing_class_instance.luau(11,23): TypeError: Attempt to access unknown private property '_dollars' on an instance of class 'Money'
+./analysis/classes/private_access_of_nonexistent_field_on_enclosing_class_instance.luau(12,25): TypeError: Attempt to access unknown private property '_dollars' on an instance of class 'Money'
+./analysis/classes/private_access_of_nonexistent_field_on_enclosing_class_instance.luau(13,9): TypeError: Attempt to access unknown private property '_round' on an instance of class 'Money'
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_of_nonexistent_field_on_enclosing_class_instance.luau:11: Attempt to access undefined private field
+stacktrace:
+'''

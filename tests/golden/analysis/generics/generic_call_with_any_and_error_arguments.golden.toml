@@ -1,0 +1,40 @@
+[flags-on]
+strict = '''
+./analysis/generics/generic_call_with_any_and_error_arguments.luau(17,28): TypeError: Unknown global 'doesNotExist'; consider assigning to it first
+_luau_print (18, 9): any
+
+_luau_print (19, 9): any
+
+_luau_print (20, 9): string
+
+_luau_print (21, 9): any
+
+_luau_print (22, 9): *error-type*
+
+'''
+nonstrict = '''
+./analysis/generics/generic_call_with_any_and_error_arguments.luau(17,28): TypeError: Unknown global 'doesNotExist'; consider assigning to it first
+'''
+
+[flags-off]
+strict = '''
+./analysis/generics/generic_call_with_any_and_error_arguments.luau(16,22): TypeError: No valid instantiation could be inferred for generic type parameter T. It was expected to be at least:
+	T
+and at most:
+	U
+but these types are not compatible with one another.
+./analysis/generics/generic_call_with_any_and_error_arguments.luau(17,28): TypeError: Unknown global 'doesNotExist'; consider assigning to it first
+_luau_print (18, 9): any
+
+_luau_print (19, 9): any
+
+_luau_print (20, 9): string
+
+_luau_print (21, 9): any
+
+_luau_print (22, 9): *error-type*
+
+'''
+nonstrict = '''
+./analysis/generics/generic_call_with_any_and_error_arguments.luau(17,28): TypeError: Unknown global 'doesNotExist'; consider assigning to it first
+'''

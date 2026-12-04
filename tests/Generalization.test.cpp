@@ -16,7 +16,6 @@ using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuauForbidInternalTypes)
-LUAU_FASTFLAG(LuauBetterInferredGenericNames)
 
 TEST_SUITE_BEGIN("Generalization");
 
@@ -27,8 +26,6 @@ struct GeneralizationFixture
     ScopePtr globalScope = std::make_shared<Scope>(builtinTypes.anyTypePack);
     ScopePtr scope = std::make_shared<Scope>(globalScope);
     ToStringOptions opts;
-
-    ScopedFastFlag sff_LuauBetterInferredGenericNames{FFlag::LuauBetterInferredGenericNames, true};
 
     DenseHashSet<TypeId> generalizedTypes_;
     NotNull<DenseHashSet<TypeId>> generalizedTypes{&generalizedTypes_};

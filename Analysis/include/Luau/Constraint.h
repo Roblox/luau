@@ -170,6 +170,10 @@ struct HasPropConstraint
     // compute the type boolean for the success property of the table literal.
     // This causes type checking to fail.
     bool suppressSimplification = false;
+
+    // Is this for an access to a private field of a user defined class?
+    // If this is true, subjectType may be bound to the top object type if it is free
+    bool privateField = false;
 };
 
 // resultType ~ hasIndexer subjectType indexType
@@ -209,6 +213,11 @@ struct AssignPropConstraint
     // not it should in turn decrement the prop count when this constraint is
     // dispatched.
     bool decrementPropCount = false;
+
+    // Is this for an access to a private field of a user deifned class?
+    // Used to propagate the type of the private field to lhsType
+    // lhsType may be bound to the top object type if this is free
+    bool privateField = false;
 };
 
 struct AssignIndexConstraint

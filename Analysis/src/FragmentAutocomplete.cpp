@@ -35,6 +35,7 @@ LUAU_FASTFLAG(LuauExperimentalIfLocalAnalysis)
 LUAU_FASTFLAG(LuauCyclicRequireTypeInference)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteIfSlurpsCond)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalAnalysis)
+LUAU_FASTFLAGVARIABLE(LuauAutocompleteTypesGlobals)
 
 namespace Luau
 {
@@ -841,6 +842,12 @@ void cloneTypesFromFragment(
             // Then when we go to traverse the `AstExprGlobal` associated with this function, we need to ensure that we map the def -> blockedType
             // in `lvalueTypes`, which was previously written into `destScope`
             destScope->lvalueTypes[def] = *ty;
+        }
+        else if (FFlag::LuauAutocompleteTypesGlobals)
+        {
+            // Type function globals (`types`) are only in the stale scope's parents
+            if (auto ty = staleScope->lookup(name))
+                destScope->lvalueTypes[def] = Luau::cloneIncremental(*ty, *destArena, cloneState, destScope);
         }
     }
 

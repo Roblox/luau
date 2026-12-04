@@ -1,6 +1,7 @@
 // This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Frontend.h"
 
+#include "Luau/Ast.h"
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Common.h"
 #include "Luau/Clone.h"
@@ -55,6 +56,7 @@ LUAU_FLAGVERSION(LuauExportValueTypecheck, 2)
 LUAU_FASTFLAGVARIABLE(LuauCyclicRequireTypeInference)
 LUAU_FLAGVERSION(LuauCyclicRequireTypeInference, 6)
 LUAU_FASTFLAGVARIABLE(LuauCyclicRequireTopLevelAccessError)
+LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 
 LUAU_FASTFLAGVARIABLE(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuauCFG)
@@ -1909,6 +1911,8 @@ void Frontend::checkBuildQueueItem(BuildQueueItem& item)
         module->astTypeReferenceLookupFailures.clear();
         module->astTypePackReferenceLookupFailures.clear();
         module->astCompoundAssignResultTypes.clear();
+        if (FFlag::DebugLuauUserDefinedClasses)
+            module->astClassInstanceTypes.clear();
         module->astScopes.clear();
         module->upperBoundContributors.clear();
         module->scopes.clear();

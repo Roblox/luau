@@ -134,6 +134,9 @@ struct Module
     // actually compatible with the left-side operand.
     DenseHashMap<const AstStat*, TypeId> astCompoundAssignResultTypes;
 
+    // The instance type of each user-defined class declaration. Name based lookup is unsound because classes can reassign or be shadowed
+    DenseHashMap<const AstStatClass*, TypeId> astClassInstanceTypes;
+
     DenseHashMap<TypeId, std::vector<std::pair<Location, TypeId>>> upperBoundContributors;
 
     // Map AST nodes to the scope they create.  Cannot be NotNull<Scope> because

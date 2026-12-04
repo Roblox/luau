@@ -201,6 +201,7 @@ private:
 
     void generalizeOneType(TypeId ty);
 
+    // If indexing is successful, returns the resulting type and whether the type came out of an indexer
     std::optional<std::pair<TypeId, bool>> lookupTablePropHelper(
         NotNull<const Constraint> constraint,
         TypeId subjectType,
@@ -209,7 +210,8 @@ private:
         TypeIds& blockedTypes,
         DenseHashMap<TypeId, std::optional<std::pair<TypeId, bool>>>& cache,
         bool inConditional,
-        bool suppressSimplification
+        bool suppressSimplification,
+        bool privateField = false
     );
 
 
@@ -223,11 +225,11 @@ public:
     bool tryDispatch(const SubtypeConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const PackSubtypeConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const GeneralizationConstraint& c, NotNull<const Constraint> constraint);
-    bool tryDispatch(const IterableConstraint& c, NotNull<const Constraint> constraint, bool force);
+    bool tryDispatch(const IterableConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const NameConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const TypeAliasExpansionConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const FunctionCallConstraint& c, NotNull<const Constraint> constraint);
-    bool tryDispatch(const FunctionCheckConstraint& c, NotNull<const Constraint> constraint, bool force);
+    bool tryDispatch(const FunctionCheckConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const HasPropConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const TypeInstantiationConstraint& c, NotNull<const Constraint> constraint);
 
@@ -245,17 +247,17 @@ public:
     bool tryDispatch(const AssignIndexConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const UnpackConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const ReduceConstraint& c, NotNull<const Constraint> constraint, bool force);
-    bool tryDispatch(const ReducePackConstraint& c, NotNull<const Constraint> constraint, bool force);
+    bool tryDispatch(const ReducePackConstraint& c, NotNull<const Constraint> constraint);
     bool tryDispatch(const EqualityConstraint& c, NotNull<const Constraint> constraint);
 
     bool tryDispatch(const SimplifyConstraint& c, NotNull<const Constraint> constraint, bool force);
 
     bool tryDispatch(const PushFunctionTypeConstraint& c, NotNull<const Constraint> constraint);
-    bool tryDispatch(const PushTypeConstraint& c, NotNull<const Constraint> constraint, bool force);
+    bool tryDispatch(const PushTypeConstraint& c, NotNull<const Constraint> constraint);
 
     // for a, ... in some_table do
     // also handles __iter metamethod
-    bool tryDispatchIterableTable(TypeId iteratorTy, const IterableConstraint& c, NotNull<const Constraint> constraint, bool force);
+    bool tryDispatchIterableTable(TypeId iteratorTy, const IterableConstraint& c, NotNull<const Constraint> constraint);
 
     // for a, ... in next_function, t, ... do
     bool tryDispatchIterableFunction(TypeId nextTy, TypeId tableTy, const IterableConstraint& c, NotNull<const Constraint> constraint);
@@ -266,7 +268,8 @@ public:
         const std::string& propName,
         ValueContext context,
         bool inConditional = false,
-        bool suppressSimplification = false
+        bool suppressSimplification = false,
+        bool privateField = false
     );
 
     TablePropLookupResult lookupTableProp_DEPRECATED(
@@ -276,6 +279,7 @@ public:
         ValueContext context,
         bool inConditional,
         bool suppressSimplification,
+        bool privateField,
         DenseHashSet<TypeId>& seen
     );
 
@@ -285,7 +289,8 @@ public:
         const std::string& propName,
         ValueContext context,
         bool inConditional,
-        bool suppressSimplification
+        bool suppressSimplification,
+        bool privateField = false
     );
 
     /**

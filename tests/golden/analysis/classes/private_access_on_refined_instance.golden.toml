@@ -1,0 +1,27 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_on_refined_instance.luau(3,1): TypeError: Dollar needs to define a constructor because it has private fields
+./analysis/classes/private_access_on_refined_instance.luau(19,15): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_on_refined_instance.luau(21,20): TypeError: Attempt to access private property of class 'Dollar' outside a method of that class
+./analysis/classes/private_access_on_refined_instance.luau(7,1): TypeError: Money needs to define a constructor because it has private fields
+'''
+nonstrict = '''
+./analysis/classes/private_access_on_refined_instance.luau(7,1): TypeError: Money needs to define a constructor because it has private fields
+./analysis/classes/private_access_on_refined_instance.luau(3,1): TypeError: Dollar needs to define a constructor because it has private fields
+'''
+runtime = ""
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_on_refined_instance.luau(3,1): TypeError: Dollar needs to define a constructor because it has private fields
+./analysis/classes/private_access_on_refined_instance.luau(19,15): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_on_refined_instance.luau(20,12): TypeError: Unknown global 'class'; consider assigning to it first
+./analysis/classes/private_access_on_refined_instance.luau(21,20): TypeError: Attempt to access private property of class 'Dollar' outside a method of that class
+./analysis/classes/private_access_on_refined_instance.luau(7,1): TypeError: Money needs to define a constructor because it has private fields
+'''
+nonstrict = '''
+./analysis/classes/private_access_on_refined_instance.luau(20,12): TypeError: Unknown global 'class'; consider assigning to it first
+./analysis/classes/private_access_on_refined_instance.luau(7,1): TypeError: Money needs to define a constructor because it has private fields
+./analysis/classes/private_access_on_refined_instance.luau(3,1): TypeError: Dollar needs to define a constructor because it has private fields
+'''
+runtime = ""

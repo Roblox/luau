@@ -1,0 +1,29 @@
+[flags-on]
+strict = '''
+./analysis/loops/forin_self_referential_setmetatable.luau(2,1): TypeError: Unknown global 'x'; consider assigning to it first
+_luau_print (3, 15): *error-type*
+
+'''
+nonstrict = ""
+runtime = '''
+Warning: unrecognized flag 'LuauIterableMetatableSelfReference'.
+./analysis/loops/forin_self_referential_setmetatable.luau:2: invalid argument #1 to 'setmetatable' (table expected, got nil)
+stacktrace:
+[C] function setmetatable
+./analysis/loops/forin_self_referential_setmetatable.luau:2
+'''
+
+[flags-off]
+strict = '''
+./analysis/loops/forin_self_referential_setmetatable.luau(2,1): TypeError: Unknown global 'x'; consider assigning to it first
+_luau_print (3, 15): *error-type*
+
+'''
+nonstrict = ""
+runtime = '''
+Warning: unrecognized flag 'LuauIterableMetatableSelfReference'.
+./analysis/loops/forin_self_referential_setmetatable.luau:2: invalid argument #1 to 'setmetatable' (table expected, got nil)
+stacktrace:
+[C] function setmetatable
+./analysis/loops/forin_self_referential_setmetatable.luau:2
+'''

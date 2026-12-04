@@ -1,0 +1,19 @@
+[flags-on]
+strict = '''
+_luau_print (18, 17): (Money) -> number
+
+_luau_print (19, 17): (number) -> Money
+
+'''
+nonstrict = ""
+runtime = ""
+
+[flags-off]
+strict = '''
+_luau_print (18, 17): (Money) -> number
+
+_luau_print (19, 17): (number) -> Money
+
+'''
+nonstrict = ""
+runtime = ""

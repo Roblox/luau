@@ -1,0 +1,21 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_of_undefined_name_on_any_is_an_error.luau(16,19): TypeError: Attempt to access unknown private property '_cache'
+./analysis/classes/private_access_of_undefined_name_on_any_is_an_error.luau(17,16): TypeError: Attempt to access unknown private property '_inner'
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_of_undefined_name_on_any_is_an_error.luau:16: Attempt to access undefined private field
+stacktrace:
+'''
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_of_undefined_name_on_any_is_an_error.luau(16,19): TypeError: Attempt to access unknown private property '_cache'
+./analysis/classes/private_access_of_undefined_name_on_any_is_an_error.luau(17,16): TypeError: Attempt to access unknown private property '_inner'
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_of_undefined_name_on_any_is_an_error.luau:16: Attempt to access undefined private field
+stacktrace:
+'''

@@ -1,0 +1,29 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_on_table_does_not_infer_public_field_type.luau(6,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_on_table_does_not_infer_public_field_type.luau(10,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+_luau_print (13, 9): (Reader) -> any
+
+_luau_print (14, 9): (Reader, { _x: number }) -> any
+
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_on_table_does_not_infer_public_field_type.luau:10: Attempt to access undefined private field
+stacktrace:
+'''
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_on_table_does_not_infer_public_field_type.luau(6,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_on_table_does_not_infer_public_field_type.luau(10,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+_luau_print (13, 9): (Reader) -> any
+
+_luau_print (14, 9): (Reader, { _x: number }) -> any
+
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_on_table_does_not_infer_public_field_type.luau:10: Attempt to access undefined private field
+stacktrace:
+'''

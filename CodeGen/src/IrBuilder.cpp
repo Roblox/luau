@@ -3,6 +3,7 @@
 
 #include "Luau/Bytecode.h"
 #include "Luau/BytecodeAnalysis.h"
+#include "Luau/Common.h"
 #include "Luau/IrData.h"
 #include "Luau/IrUtils.h"
 
@@ -12,10 +13,9 @@
 
 #include <string.h>
 
-LUAU_FASTFLAGVARIABLE(LuauCodeGenFastpcall)
-LUAU_FLAGVERSION(LuauCodeGenFastpcall, 2)
 LUAU_FASTFLAG(LuauCodegenMarkUsed)
 LUAU_FASTFLAG(LuauCodegenRuntimeFeedback)
+LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
 
 namespace Luau
 {
@@ -674,13 +674,27 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         inst(IrCmd::FALLBACK_FORGPREP, constUint(i), vmReg(LUAU_INSN_A(*pc)), loopStart);
         break;
     }
-    // We do not support classes in NCG at the moment, so if we see a class
-    // operation then unconditionally exit to the VM.
-    case LOP_NEWCLASSMEMBER:
     case LOP_NEWCLASS:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        inst(IrCmd::FALLBACK_NEWCLASS, constUint(i), vmReg(LUAU_INSN_A(*pc)), LUAU_INSN_B(*pc) == 0xFF ? undef() : vmReg(LUAU_INSN_B(*pc)));
+        break;
+    case LOP_NEWCLASSMEMBER:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        inst(IrCmd::FALLBACK_NEWCLASSMEMBER, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_C(*pc)));
+        break;
     case LOP_GETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        inst(
+            IrCmd::FALLBACK_GETPRIVATEFIELD,
+            constUint(i),
+            vmReg(LUAU_INSN_A(*pc)),
+            vmReg(LUAU_INSN_B(*pc)),
+            constUint(LUAU_INSN_AUX_NAMECALL(*(pc + 1)) != 0 ? 1 : 0)
+        );
+        break;
     case LOP_SETPRIVATEFIELD:
-        inst(IrCmd::JUMP, vmExit(i));
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        inst(IrCmd::FALLBACK_SETPRIVATEFIELD, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_B(*pc)));
         break;
 
     case LOP_CMPPROTO:
@@ -688,15 +702,6 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         break;
 
     case LOP_FASTPCALL:
-        // When flag is disabled, by skipping the translation we execute the fallback path
-        if (!FFlag::LuauCodeGenFastpcall)
-        {
-            IrOp next = blockAtInst(i + getOpLength(op));
-            inst(IrCmd::JUMP, next);
-            beginBlock(next);
-            break;
-        }
-
         if (std::optional<IrOp> block = translateFastPcall(*this, pc, i))
         {
             handleFastcallFallback(*block, pc, i);

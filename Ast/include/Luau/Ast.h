@@ -218,7 +218,7 @@ public:
         Checked,
         Native,
         Deprecated,
-        DebugNoinline,
+        NoInline,
         Unknown
     };
 

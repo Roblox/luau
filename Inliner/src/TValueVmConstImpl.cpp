@@ -2,9 +2,9 @@
 #include "TValueVmConstImpl.h"
 
 #include "lnumutils.h"
+#include "lmem.h"
 #include "lgc.h"
 #include "lobject.h"
-#include "lvector.h"
 #include "lvm.h"
 
 namespace Luau

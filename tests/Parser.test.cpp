@@ -18,13 +18,14 @@ LUAU_FASTINT(LuauTypeLengthLimit)
 LUAU_FASTINT(LuauParseErrorLimit)
 LUAU_DYNAMIC_FASTFLAG(DebugLuauReportReturnTypeVariadicWithTypeSuffix)
 LUAU_FASTFLAG(LuauExportValueSyntax)
-LUAU_FASTFLAG(DebugLuauNoInline)
+LUAU_FASTFLAG(LuauNoInline)
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 
 LUAU_FASTFLAG(LuauSingleTypeOptionalPackReturnsAttributeParens)
 LUAU_FASTFLAG(LuauExperimentalIfLocalSyntax)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalSyntax)
+LUAU_FASTFLAG(LuauTypeGroupInTypeArgumentsLocation)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 extern bool luau_telemetry_parsed_return_type_variadic_with_type_suffix;
@@ -4998,6 +4999,84 @@ TEST_CASE_FIXTURE(Fixture, "type_pack_explicit_with_cst")
     CHECK_EQ(cstNode->commaPositions.data[0], Position{0, 22});
 }
 
+TEST_CASE_FIXTURE(Fixture, "type_group_in_type_arguments_location_includes_parentheses")
+{
+    ScopedFastFlag sff{FFlag::LuauTypeGroupInTypeArgumentsLocation, true};
+
+    struct TestCase
+    {
+        std::string source;
+        std::string_view expected;
+        bool isUnion;
+    };
+
+    TestCase cases[] = {
+        {"type T = G<(string | number)?>", "(string | number)", true},
+        {"type T = G<(A) | B>", "(A)", true},
+        {"type T = G<(A) & B>", "(A)", false},
+    };
+
+    for (const TestCase& testCase : cases)
+    {
+        const std::string& source = testCase.source;
+        CAPTURE(source);
+
+        ParseResult result = parseEx(source);
+        REQUIRE(result.root);
+
+        auto typeAlias = result.root->body.data[0]->as<AstStatTypeAlias>();
+        REQUIRE(typeAlias);
+        auto reference = typeAlias->type->as<AstTypeReference>();
+        REQUIRE(reference);
+        REQUIRE_EQ(reference->parameters.size, 1);
+
+        AstType* parameter = reference->parameters.data[0].type;
+        REQUIRE(parameter);
+        AstArray<AstType*> members;
+        if (testCase.isUnion)
+        {
+            auto unionTy = parameter->as<AstTypeUnion>();
+            REQUIRE(unionTy);
+            members = unionTy->types;
+        }
+        else
+        {
+            auto intersectionTy = parameter->as<AstTypeIntersection>();
+            REQUIRE(intersectionTy);
+            members = intersectionTy->types;
+        }
+        REQUIRE_GE(members.size, 1);
+
+        auto group = members.data[0]->as<AstTypeGroup>();
+        REQUIRE(group);
+        CHECK_EQ(stringAtLocation(source, group->location), testCase.expected);
+    }
+}
+
+TEST_CASE_FIXTURE(Fixture, "type_group_in_explicit_type_arguments_location_includes_parentheses")
+{
+    ScopedFastFlag sff{FFlag::LuauTypeGroupInTypeArgumentsLocation, true};
+
+    std::string source = "local x = f<<(string | number)?>>()";
+
+    ParseResult result = parseEx(source);
+    REQUIRE(result.root);
+
+    AstStatLocal* local = result.root->body.data[0]->as<AstStatLocal>();
+    REQUIRE(local);
+    AstExprCall* call = local->values.data[0]->as<AstExprCall>();
+    REQUIRE(call);
+    AstExprInstantiate* instantiate = call->func->as<AstExprInstantiate>();
+    REQUIRE(instantiate);
+    REQUIRE_EQ(instantiate->typeArguments.size, 1);
+
+    auto unionTy = instantiate->typeArguments.data[0].type->as<AstTypeUnion>();
+    REQUIRE(unionTy);
+    auto group = unionTy->types.data[0]->as<AstTypeGroup>();
+    REQUIRE(group);
+    CHECK_EQ(stringAtLocation(source, group->location), "(string | number)");
+}
+
 TEST_CASE_FIXTURE(Fixture, "optional_return_type_pack_with_cst_func_return")
 {
     ScopedFastFlag sff2{FFlag::LuauSingleTypeOptionalPackReturnsAttributeParens, true};
@@ -6141,11 +6220,11 @@ end)");
     checkAttribute(attributes.data[0], AstAttr::Type::Checked, Location(Position(1, 0), Position(1, 8)));
 }
 
-TEST_CASE_FIXTURE(Fixture, "parse_debugnoinline_on_local_function")
+TEST_CASE_FIXTURE(Fixture, "parse_noinline_on_local_function")
 {
-    ScopedFastFlag noInline{FFlag::DebugLuauNoInline, true};
+    ScopedFastFlag noInline{FFlag::LuauNoInline, true};
     AstStatBlock* stat = parse(R"(
-    @debugnoinline
+    @noinline
 local function hello(x, y)
     return x + y
 end)");
@@ -6159,11 +6238,24 @@ end)");
 
     CHECK_EQ(attributes.size, 1);
 
-    checkAttribute(attributes.data[0], AstAttr::Type::DebugNoinline, Location(Position(1, 4), Position(1, 18)));
+    checkAttribute(attributes.data[0], AstAttr::Type::NoInline, Location(Position(1, 4), Position(1, 13)));
 }
 
-TEST_CASE_FIXTURE(Fixture, "debugnoinline_not_allowed_without_flag")
+TEST_CASE_FIXTURE(Fixture, "noinline_not_allowed_without_flag")
 {
+    ScopedFastFlag noInline{FFlag::LuauNoInline, false};
+    ParseResult result = tryParse(R"(
+@noinline
+local function hello(x, y)
+    return x + y
+end)");
+
+    checkFirstErrorForAttributes(result.errors, 1, Location(Position(1, 0), Position(1, 9)), "Invalid attribute '@noinline'");
+}
+
+TEST_CASE_FIXTURE(Fixture, "debugnoinline_is_not_an_attribute")
+{
+    ScopedFastFlag noInline{FFlag::LuauNoInline, true};
     ParseResult result = tryParse(R"(
 @debugnoinline
 local function hello(x, y)

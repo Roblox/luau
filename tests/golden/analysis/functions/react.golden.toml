@@ -1,0 +1,15 @@
+[flags-on]
+strict = ""
+nonstrict = ""
+runtime = ""
+
+[flags-off]
+strict = '''
+./analysis/functions/react.luau(29,18): TypeError: No valid instantiation could be inferred for generic type parameter P. It was expected to be at least:
+	{ draggable: boolean }
+and at most:
+	TextOverlayDisplayProps
+but these types are not compatible with one another.
+'''
+nonstrict = ""
+runtime = ""

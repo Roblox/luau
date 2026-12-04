@@ -459,16 +459,40 @@ message ClassMethod
     required ExprFunction func = 4;
 }
 
+message ClassMember 
+{
+    oneof member_oneof 
+    {
+        ClassProp prop = 1;
+        ClassMethod method = 2;
+    }
+}
+
+enum DeclModifier
+{
+    NONE = 0;
+    LOCAL = 1;
+    CONST = 2;
+    EXPORT = 3;
+}
+
+message ClassLValue 
+{
+    oneof lvalue_oneof
+    {
+        ExprLocal local = 1;
+        ExprGlobal global = 2;
+    }
+}
+
 message StatClass
 {
-    required Local name = 1;
-    repeated ClassProp props = 2;
-    repeated ClassMethod methods = 3;
-    required ExprClassInst inst = 4;
-    required Local local = 5;
-    optional bool is_exported = 6 [ default = false ];
-    optional int32 extends = 7;
-    required bool is_open = 8;
+    required DeclModifier modifier = 1;
+    required Local name = 2;
+    required ClassLValue lvalue = 3;
+    repeated ClassMember members = 4;
+    optional int32 extends = 5;
+    required bool is_open = 6;
 }
 
 message StatRequireIntoLocalHelper

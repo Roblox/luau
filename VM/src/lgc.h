@@ -59,6 +59,8 @@
 #define FIXEDBIT 3
 #define WHITEBITS bit2mask(WHITE0BIT, WHITE1BIT)
 
+#define maskmarks cast_byte(~(bitmask(BLACKBIT) | WHITEBITS))
+
 #define iswhite(x) test2bits((x)->gch.marked, WHITE0BIT, WHITE1BIT)
 #define isblack(x) testbit((x)->gch.marked, BLACKBIT)
 #define isgray(x) (!testbits((x)->gch.marked, WHITEBITS | bitmask(BLACKBIT)))

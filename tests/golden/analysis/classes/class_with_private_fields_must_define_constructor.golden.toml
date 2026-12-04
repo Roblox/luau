@@ -1,0 +1,29 @@
+[flags-on]
+strict = '''
+./analysis/classes/class_with_private_fields_must_define_constructor.luau(3,1): TypeError: Point needs to define a constructor because it has private fields
+'''
+nonstrict = '''
+./analysis/classes/class_with_private_fields_must_define_constructor.luau(3,1): TypeError: Point needs to define a constructor because it has private fields
+'''
+runtime = '''
+Class Point must define a constructor because it has private fields
+stacktrace:
+[C] function luaR_defaultcreateobject
+[C] function luaR_constructobject
+./analysis/classes/class_with_private_fields_must_define_constructor.luau:9
+'''
+
+[flags-off]
+strict = '''
+./analysis/classes/class_with_private_fields_must_define_constructor.luau(3,1): TypeError: Point needs to define a constructor because it has private fields
+'''
+nonstrict = '''
+./analysis/classes/class_with_private_fields_must_define_constructor.luau(3,1): TypeError: Point needs to define a constructor because it has private fields
+'''
+runtime = '''
+Class Point must define a constructor because it has private fields
+stacktrace:
+[C] function luaR_defaultcreateobject
+[C] function luaR_constructobject
+./analysis/classes/class_with_private_fields_must_define_constructor.luau:9
+'''

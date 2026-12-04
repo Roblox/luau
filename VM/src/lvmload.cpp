@@ -8,7 +8,6 @@
 #include "lfunc.h"
 #include "lobject.h"
 #include "lstring.h"
-#include "lvector.h"
 
 #include "lgc.h"
 #include "lmem.h"

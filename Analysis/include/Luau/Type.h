@@ -18,7 +18,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -593,6 +592,9 @@ struct ExternType
        we can go between class and object easily, given just the extern type
      */
     std::optional<NominalRelation> relation;
+    // Always present, but possibly empty for user defined classes
+    DenseHashMap<Name, TypeId> privateProps;
+    DenseHashMap<Name, Location> privatePropLocations;
 
     ExternType(
         Name name,
@@ -1083,6 +1085,12 @@ const Property* lookupExternTypeProp(const ExternType* cls, const Name& name);
 bool isSubclass(const ExternType* cls, const ExternType* parent);
 
 const ExternType* getClassInstanceType(TypeId classTy);
+
+// Looks up a private member of a user-defined class. Private fields live on the
+// instance type and private methods on the class object, so a lookup on an
+// instance also searches its class object. Returns nullptr if `et` is not a
+// user-defined class or has no such member.
+const TypeId* lookupPrivateProp(const ExternType* et, const Name& name);
 
 Type* asMutable(TypeId ty);
 

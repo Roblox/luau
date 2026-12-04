@@ -63,6 +63,7 @@ LUAU_FASTFLAG(LuauCodegenUserdataDirect)
 LUAU_FASTFLAG(LuauPromoteProto)
 LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTFLAG(LuauBytecodeSlotAlloc)
+LUAU_FASTFLAG(LuauInlinerNamecallSelfFromMove)
 LUAU_FASTFLAG(LuauCodegenFastcallAnalysisLimit)
 LUAU_FASTFLAG(LuauCodegenMarkUsed)
 LUAU_FASTFLAG(LuauCompileTableFoldConditionLocals)
@@ -79,12 +80,11 @@ LUAU_FASTFLAG(LuauPcallErrorContinuationReentry)
 LUAU_FASTFLAG(LuauExperimentalIfLocalSyntax)
 LUAU_FASTFLAG(LuauSandboxFreezesVectorMetatable)
 LUAU_FASTFLAG(LuauBufferCage)
-LUAU_FASTFLAG(LuauCoroutineFinally)
-LUAU_FASTFLAG(LuauCoroutineFinallyAnalysis)
 LUAU_FASTFLAG(LuauCodegenCmpAnySideEffecting)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalSyntax)
 LUAU_FASTFLAG(LuauLoadExplicitGcDisable)
+LUAU_FASTFLAG(LuauCoroWrapFinalizeClear)
 
 #ifndef LUAU_CONFORMANCE_SOURCE_DIR
 // Walks up from the current directory looking for the Client folder,
@@ -1383,6 +1383,31 @@ TEST_CASE("BuffersWithCage")
     state.reset();
     bufferCage = nullptr;
 }
+
+TEST_CASE("BufferCageFirstFitSplitsFreeRange")
+{
+    BufferCage cage;
+    REQUIRE(cage.base != nullptr);
+
+    size_t pageSize = cage.pageSize;
+    void* first = BufferCage::frealloc(&cage, nullptr, 0, 3 * pageSize, LUA_TBUFFER);
+    void* separator = BufferCage::frealloc(&cage, nullptr, 0, pageSize, LUA_TBUFFER);
+    void* second = BufferCage::frealloc(&cage, nullptr, 0, 2 * pageSize, LUA_TBUFFER);
+    void* barrier = BufferCage::frealloc(&cage, nullptr, 0, pageSize, LUA_TBUFFER);
+    REQUIRE(first != nullptr);
+    REQUIRE(separator != nullptr);
+    REQUIRE(second != nullptr);
+    REQUIRE(barrier != nullptr);
+
+    BufferCage::frealloc(&cage, first, 3 * pageSize, 0, LUA_TBUFFER);
+    BufferCage::frealloc(&cage, second, 2 * pageSize, 0, LUA_TBUFFER);
+
+    void* reused = BufferCage::frealloc(&cage, nullptr, 0, 2 * pageSize, LUA_TBUFFER);
+    CHECK(reused == first);
+
+    void* remainder = BufferCage::frealloc(&cage, nullptr, 0, pageSize, LUA_TBUFFER);
+    CHECK(remainder == static_cast<char*>(first) + 2 * pageSize);
+}
 #endif
 
 TEST_CASE("Math")
@@ -1683,7 +1708,7 @@ TEST_CASE("UTF8")
 
 TEST_CASE("Coroutine")
 {
-    ScopedFastFlag luauCoroutineFinally{FFlag::LuauCoroutineFinally, true};
+    ScopedFastFlag luauCoroWrapFinalizeClear{FFlag::LuauCoroWrapFinalizeClear, true};
 
     runConformance("coroutine.luau");
 }
@@ -1704,8 +1729,6 @@ static int runFinalizers(lua_State* L, bool toclose)
 
 TEST_CASE("CoroutineHost")
 {
-    ScopedFastFlag luauCoroutineFinally{FFlag::LuauCoroutineFinally, true};
-
     runConformance(
         "coroutinehost.luau",
         [](lua_State* L)
@@ -2243,8 +2266,6 @@ static void populateRTTI(lua_State* L, Luau::TypeId type)
 
 TEST_CASE("Types")
 {
-    ScopedFastFlag luauCoroutineFinallyAnalysis{FFlag::LuauCoroutineFinallyAnalysis, FFlag::LuauCoroutineFinally};
-
     runConformance(
         "types.luau",
         [](lua_State* L)
@@ -2284,9 +2305,9 @@ TEST_CASE("LazyLoad")
     ScopedLazyLoad scopedLazyLoad;
 
     ScopedFastFlag sffs[] = {
-        {FFlag::LuauCoroutineFinally, true},
         {FFlag::DebugLuauUserDefinedClasses, true},
         {FFlag::DebugLuauUserDefinedClassesRuntime, true},
+        {FFlag::LuauCoroWrapFinalizeClear, true},
     };
 
     runConformance("lazyload.luau");
@@ -2448,8 +2469,6 @@ bool findLocal(lua_State* L, int level, const char* name)
 
 TEST_CASE("Debugger")
 {
-    ScopedFastFlag luauCoroutineFinally{FFlag::LuauCoroutineFinally, true};
-
     static int breakhits = 0;
     static lua_State* interruptedthread = nullptr;
     static bool singlestep = false;
@@ -5378,6 +5397,9 @@ TEST_CASE("Promotion")
             lua_getglobal(L, test.test);
             lua_pushinteger(L, frame);
 
+            // These tests rely on precise moments where promotion happens, so GC trigger is disabled while running a case
+            lua_gc(L, LUA_GCSTOP, 0);
+
             int status = lua_pcall(L, 1, 0, 0);
             REQUIRE(status == LUA_OK);
 
@@ -5385,6 +5407,7 @@ TEST_CASE("Promotion")
             std::string counters = getRecordedFastPathCounters(L, test.function);
 
             // full GC cycle examines the functions and commits the rebuilds
+            lua_gc(L, LUA_GCRESTART, 0);
             lua_gc(L, LUA_GCCOLLECT, 0);
 
             const auto& expected = test.expectations[expectedIdx];

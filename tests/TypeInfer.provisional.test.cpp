@@ -21,7 +21,6 @@ LUAU_FASTINT(LuauTarjanChildLimit)
 LUAU_FASTINT(LuauTypeInferIterationLimit)
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_FASTINT(LuauTypeInferTypePackLoopLimit)
-LUAU_FASTFLAG(LuauImproveUniqueTableWidthSubtyping)
 
 TEST_SUITE_BEGIN("ProvisionalTests");
 

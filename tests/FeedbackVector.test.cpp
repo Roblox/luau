@@ -15,6 +15,7 @@
 
 LUAU_FASTINT(LuauInlineHitsThreshold)
 LUAU_FASTFLAG(LuauCompileRequireNoInline)
+LUAU_FASTFLAG(LuauNoInline)
 
 using namespace Luau;
 
@@ -386,6 +387,38 @@ TEST_CASE_FIXTURE(FeedbackVectorFixture, "require_call_blocks_inline")
 
     CHECK_EQ(withRequire->flags & LPF_INLINABLE, 0);
     CHECK_NE(noRequire->flags & LPF_INLINABLE, 0);
+}
+
+TEST_CASE_FIXTURE(FeedbackVectorFixture, "noinline_attribute_blocks_inline")
+{
+    ScopedFastFlag noInline{FFlag::LuauNoInline, true};
+
+    int level = 0;
+    SUBCASE("O0") {}
+    SUBCASE("O1")
+    {
+        level = 1;
+    }
+    SUBCASE("O2")
+    {
+        level = 2;
+    }
+
+    const char* source = R"(
+        @noinline
+        local function blocked(x) return x + 1 end
+        local function allowed(x) return x + 1 end
+        return blocked, allowed
+    )";
+
+    CompileOptions opts;
+    opts.optimizationLevel = level;
+    compileOrThrow(bcb, source, opts);
+
+    Proto* top = load();
+    REQUIRE_EQ(top->sizep, 2);
+    CHECK_EQ(top->p[0]->flags & LPF_INLINABLE, 0);
+    CHECK_NE(top->p[1]->flags & LPF_INLINABLE, 0);
 }
 
 TEST_SUITE_END();

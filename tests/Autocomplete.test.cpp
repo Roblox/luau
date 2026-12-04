@@ -4826,6 +4826,34 @@ end
     CHECK_EQ(ac.entryMap.count("singleton"), 1);
 }
 
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "type_function_with_type_param_has_types_definitions")
+{
+    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+
+    check(R"(
+type function Hm(t: type)
+    return types.@1
+end
+    )");
+
+    auto ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("singleton"), 1);
+}
+
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "type_function_with_type_param_suggests_types_global")
+{
+    ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
+
+    check(R"(
+type function Hm(t: type)
+    return typ@1
+end
+    )");
+
+    auto ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("types"), 1);
+}
+
 TEST_CASE_FIXTURE(ACBuiltinsFixture, "type_function_private_scope")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};

@@ -25,7 +25,7 @@ LUAU_FASTINT(LuauCompileLoopUnrollThresholdMaxBoost)
 LUAU_FASTINT(LuauRecursionLimit)
 LUAU_FASTFLAG(LuauCompileTableFoldFix)
 LUAU_FASTFLAG(LuauExportValueSyntax)
-LUAU_FASTFLAG(DebugLuauNoInline)
+LUAU_FASTFLAG(LuauNoInline)
 LUAU_FASTFLAG(LuauOptimizeExportTable)
 LUAU_FASTFLAG(LuauExportedTypesParticipateInScc)
 LUAU_FASTFLAG(LuauExperimentalIfLocalSyntax)
@@ -33,6 +33,8 @@ LUAU_FASTFLAG(LuauCompileTableBuiltinsCreateClear)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalSyntax)
 LUAU_FASTFLAG(LuauCompileCapturedCallTarget)
 LUAU_FASTFLAG(LuauCompileLoopUnrollNegativeZero)
+LUAU_FASTFLAG(LuauCompileConstantRecordFix)
+LUAU_FASTFLAG(LuauCompileConstantModelIife)
 
 using namespace Luau;
 
@@ -8159,6 +8161,40 @@ L4: ADDK R5 R4 K3 [5]
 RETURN R5 1
 )"
     );
+
+    ScopedFastFlag luauCompileConstantModelIife{FFlag::LuauCompileConstantModelIife, true};
+
+    // IIFE inline cost should be included in the model of the caller
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function f(x)
+    return (function(x)
+        return math.sin(x) + math.sin(x) + math.sin(x) + math.sin(x) +
+               math.sin(x) + math.sin(x) + math.sin(x) + math.sin(x) +
+               math.sin(x) + math.sin(x) + math.sin(x) + math.sin(x) +
+               math.sin(x) + math.sin(x) + math.sin(x) + math.sin(x) +
+               math.sin(x) + math.sin(x) + math.sin(x) + math.sin(x) +
+               math.sin(x) + math.sin(x) + math.sin(x) + math.sin(x) +
+               math.sin(x) + math.sin(x) + math.sin(x) + math.sin(x)
+    end)(x)
+end
+
+local a = f(x) + 5
+return a
+)",
+                   2,
+                   2
+               ),
+        R"(
+DUPCLOSURE R0 K0 ['f']
+MOVE R2 R0
+GETIMPORT R3 3 [x]
+CALL R2 1 1
+ADDK R1 R2 K1 [5]
+RETURN R1 1
+)"
+    );
 }
 
 TEST_CASE("InlineCapturedCallTarget")
@@ -13381,14 +13417,14 @@ RETURN R0 0
 )");
 }
 
-TEST_CASE("DebugNoInline")
+TEST_CASE("NoInline")
 {
-    ScopedFastFlag noInline{FFlag::DebugLuauNoInline, true};
+    ScopedFastFlag noInline{FFlag::LuauNoInline, true};
 
     CHECK_EQ(
         "\n" + compileFunction(
                    R"(
-@debugnoinline
+@noinline
 local function foo()
     return 42
 end
@@ -13410,7 +13446,7 @@ RETURN R1 1
     CHECK_EQ(
         "\n" + compileFunction(
                    R"(
-@debugnoinline
+@noinline
 local function foo(a, b, c)
     if a then
         return b
@@ -13949,10 +13985,186 @@ RETURN R1 1
     );
 }
 
+TEST_CASE("FoldConstTableTrackConstantRecords")
+{
+    ScopedFastFlag luauCompileConstantRecordFix{FFlag::LuauCompileConstantRecordFix, true};
+
+    // Invalidate table constant records
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local result
+for i = 1, 2 do
+    result = if i == 2 then {} else nil
+end
+print(result)
+)",
+                   0,
+                   2
+               ),
+        R"(
+LOADNIL R0
+LOADNIL R0
+NEWTABLE R0 0 0
+GETIMPORT R1 1 [print]
+MOVE R2 R0
+CALL R1 1 0
+RETURN R0 0
+)"
+    );
+
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local result
+for i = 1, 2 do
+    result = if i == 1 then 123 else {}
+end
+assert(type(result) == "table")
+)",
+                   0,
+                   2
+               ),
+        R"(
+LOADNIL R0
+LOADN R0 123
+NEWTABLE R0 0 0
+FASTCALL1 40 R0 L0
+MOVE R4 R0
+GETIMPORT R3 1 [type]
+CALL R3 1 1
+L0: JUMPXEQKS R3 K2 L1 ['table']
+LOADB R2 0 +1
+L1: LOADB R2 1
+L2: FASTCALL1 1 R2 L3
+GETIMPORT R1 4 [assert]
+CALL R1 1 0
+L3: RETURN R0 0
+)"
+    );
+
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function f(o) return o end
+local function g(on) print(on, f(if on then {flag=true} else nil)) end
+g(false)
+g(true)
+)",
+                   2,
+                   2
+               ),
+        R"(
+DUPCLOSURE R0 K0 ['f']
+DUPCLOSURE R1 K1 ['g']
+GETIMPORT R2 3 [print]
+LOADB R3 0
+LOADNIL R4
+CALL R2 2 0
+GETIMPORT R2 3 [print]
+LOADB R3 1
+DUPTABLE R4 6
+CALL R2 2 0
+RETURN R0 0
+)"
+    );
+
+    // Clear stale values affecting cost model
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function h(x) return x end
+local function f(n)
+    print(n)
+    local r = 0
+    for i = 1, 2 do
+        if i == 1 then r += h(n) else r += h(123) end
+    end
+    return r
+end
+local function g(n) return f(n) end
+)",
+                   2,
+                   2
+               ),
+        R"(
+GETUPVAL R1 U0
+MOVE R2 R0
+CALLFB R1 1 1 [0]
+RETURN R1 1
+)"
+    );
+
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function f(n)
+    local r = 0
+    for i = 1, 2 do
+        -- iteration count should not get stuck to 123, preventing inlining
+        for j = 1, if i == 1 then n else 123 do
+            r += j
+        end
+    end
+    return r
+end
+local function g(n) return f(n) end
+)",
+                   1,
+                   2
+               ),
+        R"(
+LOADN R1 0
+LOADN R4 1
+MOVE R2 R0
+LOADN R3 1
+FORNPREP R2 L1
+L0: ADD R1 R1 R4
+FORNLOOP R2 L0
+L1: LOADN R4 1
+LOADN R2 123
+LOADN R3 1
+FORNPREP R2 L3
+L2: ADD R1 R1 R4
+FORNLOOP R2 L2
+L3: RETURN R1 1
+)"
+    );
+
+    // Only the first call should get inlined
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function f(short, x)
+    return if short then 123 else
+        math.sin(x) + math.sin(x) + math.sin(x) + math.sin(x) +
+        math.sin(x) + math.sin(x) + math.sin(x) + math.sin(x) +
+        math.sin(x) + math.sin(x) + math.sin(x) + math.sin(x)
+end
+
+local a = f(true, x)
+local b = f(false, x)
+return a, b
+)",
+                   1,
+                   2
+               ),
+        R"(
+DUPCLOSURE R0 K0 ['f']
+GETIMPORT R2 2 [x]
+LOADN R1 123
+MOVE R2 R0
+LOADB R3 0
+GETIMPORT R4 2 [x]
+CALL R2 2 1
+RETURN R1 2
+)"
+    );
+}
+
 // We do not optimize these as tracking escapes through returns is challenging
 TEST_CASE("FoldConstTablePropsReturnLocal")
 {
-
     CHECK_EQ(
         "\n" + compileFunction0(R"(
 local t = { a = 1, b = 2 }

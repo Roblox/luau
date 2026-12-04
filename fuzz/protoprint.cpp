@@ -325,7 +325,6 @@ struct ProtoToLuau
     std::vector<Function> functions;
     std::vector<Class> classes;
     bool types = false;
-    int blockDepth = -1;
 
     ProtoToLuau()
     {
@@ -872,7 +871,6 @@ struct ProtoToLuau
 
     void print(const luau::StatBlock& stat)
     {
-        blockDepth++;
         for (int i = 0; i < stat.body_size(); ++i)
         {
             if (stat.body(i).has_block())
@@ -881,8 +879,6 @@ struct ProtoToLuau
                 print(stat.body(i));
                 source += "end\n";
             }
-            else if (stat.body(i).has_class_() && blockDepth != 0)
-                continue; // Class declarations are only allowed at the top level
             else
             {
                 print(stat.body(i));
@@ -892,7 +888,6 @@ struct ProtoToLuau
                     break;
             }
         }
-        blockDepth--;
     }
 
     void print(const luau::StatIf& stat)
@@ -1237,14 +1232,36 @@ struct ProtoToLuau
 
     void print(const luau::StatClass& stat)
     {
-        if (stat.is_exported())
+        switch (stat.modifier())
+        {
+        case luau::DeclModifier::NONE:
+            break;
+        case luau::DeclModifier::LOCAL:
+            source += "local ";
+            break;
+        case luau::DeclModifier::CONST:
+            source += "const ";
+            break;
+        case luau::DeclModifier::EXPORT:
             source += "export ";
+            break;
+        }
 
         if (stat.is_open())
             source += "open ";
 
         source += "class ";
-        print(stat.name());
+
+        if (stat.modifier() == luau::DeclModifier::NONE)
+        {
+            const luau::ClassLValue lValue = stat.lvalue();
+            if (lValue.has_local())
+                print(lValue.local());
+            else if (lValue.has_global())
+                print(lValue.global());
+        }
+        else
+            print(stat.name());
 
         if (stat.has_extends() && !classes.empty())
         {
@@ -1256,29 +1273,24 @@ struct ProtoToLuau
 
         std::vector<const luau::Name*> propNames;
 
-        for (size_t i = 0; i < stat.props_size(); ++i)
+        for (int i = 0; i < stat.members_size(); ++i)
         {
-            const luau::ClassProp& prop = stat.props(i);
-            propNames.emplace_back(&prop.name());
-            print(prop);
-            source += '\n';
-        }
-
-        classes.emplace_back(Class{&stat.name(), std::move(propNames)});
-
-        for (size_t i = 0; i < stat.methods_size(); ++i)
-        {
-            print(stat.methods(i));
-            source += '\n';
+            const luau::ClassMember& member = stat.members(i);
+            if (member.has_prop())
+            {
+                const luau::ClassProp& prop = member.prop();
+                propNames.emplace_back(&prop.name());
+                print(prop);
+                source += '\n';
+            }
+            else if (member.has_method())
+            {
+                print(member.method());
+                source += '\n';
+            }
         }
 
         source += "end\n";
-
-        source += "local ";
-        print(stat.local());
-        source += " = ";
-        print(stat.inst(), classes.size() - 1);
-        source += '\n';
     }
 
     void print(const luau::Type& type)

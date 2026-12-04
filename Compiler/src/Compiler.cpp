@@ -34,7 +34,7 @@ LUAU_FASTINTVARIABLE(LuauCompileInlineThresholdMaxBoost, 300)
 LUAU_FASTINTVARIABLE(LuauCompileInlineDepth, 5)
 
 LUAU_FASTFLAG(LuauExportValueSyntax)
-LUAU_FASTFLAG(DebugLuauNoInline)
+LUAU_FASTFLAG(LuauNoInline)
 LUAU_FASTFLAGVARIABLE(LuauOptimizeExportTable)
 LUAU_FASTFLAGVARIABLE(LuauExportedTypesParticipateInScc)
 LUAU_FLAGVERSION(LuauExportedTypesParticipateInScc, 3)
@@ -43,6 +43,7 @@ LUAU_FASTFLAG(LuauExperimentalWhileLocalSyntax)
 LUAU_FASTFLAGVARIABLE(LuauCompileRequireNoInline)
 LUAU_FASTFLAGVARIABLE(LuauCompileCapturedCallTarget)
 LUAU_FASTFLAGVARIABLE(LuauCompileLoopUnrollNegativeZero)
+LUAU_FASTFLAG(LuauCompileConstantRecordFix)
 
 namespace Luau
 {
@@ -643,6 +644,9 @@ struct Compiler
         if (FFlag::LuauCompileRequireNoInline && hasRequire)
             isInlinable = false;
 
+        if (FFlag::LuauNoInline && func->hasAttribute(AstAttr::Type::NoInline))
+            isInlinable = false;
+
         uint64_t costModel = 0;
         if (isInlinable && upvals.empty())
         {
@@ -659,7 +663,7 @@ struct Compiler
         // record information for inlining
         if (options.optimizationLevel >= 2 && !func->vararg && !func->self && !getfenvUsed && !setfenvUsed)
         {
-            if (FFlag::DebugLuauNoInline && func->hasAttribute(AstAttr::Type::DebugNoinline))
+            if (FFlag::LuauNoInline && func->hasAttribute(AstAttr::Type::NoInline))
             {
                 f.canInline = false;
             }
@@ -1071,8 +1075,14 @@ struct Compiler
         }
 
         // fold constant values updated above into expressions in the function body, recording changes for undo
-        exprChanges.clear();
-        localChanges.clear();
+        size_t exprChangeSize = exprChanges.size();
+        size_t localChangesSize = localChanges.size();
+
+        if (!FFlag::LuauCompileConstantRecordFix)
+        {
+            exprChanges.clear();
+            localChanges.clear();
+        }
 
         foldConstants(
             constants,
@@ -1099,8 +1109,8 @@ struct Compiler
                 var->type = Constant::Type_Unknown;
         }
 
-        Compile::undoChanges(constants, exprChanges);
-        Compile::undoChanges(locstants, localChanges);
+        Compile::undoChanges(constants, exprChanges, exprChangeSize);
+        Compile::undoChanges(locstants, localChanges, localChangesSize);
 
         return cost;
     }
@@ -1313,8 +1323,14 @@ struct Compiler
         }
 
         // fold constant values updated above into expressions in the function body, recording changes for undo
-        exprChanges.clear();
-        localChanges.clear();
+        size_t exprChangeSize = exprChanges.size();
+        size_t localChangesSize = localChanges.size();
+
+        if (!FFlag::LuauCompileConstantRecordFix)
+        {
+            exprChanges.clear();
+            localChanges.clear();
+        }
 
         foldConstants(
             constants,
@@ -1407,8 +1423,8 @@ struct Compiler
             inlineBuiltinsBackup.clear();
         }
 
-        Compile::undoChanges(constants, exprChanges);
-        Compile::undoChanges(locstants, localChanges);
+        Compile::undoChanges(constants, exprChanges, exprChangeSize);
+        Compile::undoChanges(locstants, localChanges, localChangesSize);
     }
 
     void compileExprCall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop = false, bool multRet = false)
@@ -4558,8 +4574,14 @@ struct Compiler
         loops.push_back({oldLocals, oldLocals, nullptr});
 
         // record changes on the first iteration to capture the pre-loop state
-        exprChanges.clear();
-        localChanges.clear();
+        size_t exprChangeSize = exprChanges.size();
+        size_t localChangesSize = localChanges.size();
+
+        if (!FFlag::LuauCompileConstantRecordFix)
+        {
+            exprChanges.clear();
+            localChanges.clear();
+        }
 
         for (int iv = 0; iv < tripCount; ++iv)
         {
@@ -4571,7 +4593,7 @@ struct Compiler
             else
                 locstants[var].valueNumber = from + iv * step;
 
-            if (iv == 0)
+            if (FFlag::LuauCompileConstantRecordFix || iv == 0)
                 foldConstants(
                     constants,
                     variables,
@@ -4600,7 +4622,6 @@ struct Compiler
                     tableConstants
                 );
 
-
             size_t iterJumps = loopJumps.size();
 
             compileStat(stat->body);
@@ -4627,8 +4648,8 @@ struct Compiler
         // clean up fold state in case we need to recompile - normally we compile the loop body once, but due to inlining we may need to do it again
         locstants[var].type = Constant::Type_Unknown;
 
-        Compile::undoChanges(constants, exprChanges);
-        Compile::undoChanges(locstants, localChanges);
+        Compile::undoChanges(constants, exprChanges, exprChangeSize);
+        Compile::undoChanges(locstants, localChanges, localChangesSize);
     }
 
     void compileStatFor(AstStatFor* stat)

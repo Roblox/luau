@@ -370,6 +370,9 @@ private:
                 },
                 *t->relation
             );
+
+            for (auto& [prop, ty] : t->privateProps)
+                ty = shallowClone(ty);
         }
     }
 
