@@ -1485,7 +1485,14 @@ TEST_CASE("Clear")
 
 TEST_CASE("Strings")
 {
-    runConformance("strings.luau");
+    runConformance(
+        "strings.luau",
+        [](lua_State* L)
+        {
+            lua_newuserdata(L, 0);
+            lua_setglobal(L, "hostuserdata");
+        }
+    );
 }
 
 TEST_CASE("StringInterp")

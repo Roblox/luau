@@ -168,6 +168,7 @@ declare function rawequal<T1, T2>(a: T1, b: T2): boolean
 declare function rawget<K, V>(tab: {[K]: V}, k: K): V?
 declare function rawset<K, V>(tab: {[K]: V}, k: K, v: V): {[K]: V}
 declare function rawlen<K, V>(obj: {[K]: V} | string): number
+declare function rawtostring(obj: any): string
 
 declare function setfenv<T..., R...>(target: number | (T...) -> R..., env: {[string]: any}): ((T...) -> R...)?
 
@@ -599,6 +600,7 @@ static void buildBaseDefinitions(TypeDefBuilder& builder)
     builder.declareFunction("rawget", {"K", "V"}, {{"tab", "{[K]: V}"}, {"k", "K"}}, "V?");
     builder.declareFunction("rawset", {"K", "V"}, {{"tab", "{[K]: V}"}, {"k", "K"}, {"v", "V"}}, "{[K]: V}");
     builder.declareFunction("rawlen", {"K", "V"}, {{"obj", "{[K]: V} | string"}}, "number");
+    builder.declareFunction("rawtostring", {}, {{"obj", "any"}}, "string");
     builder.declareFunction("setfenv", {"T...", "R..."}, {{"target", "number | (T...) -> R..."}, {"env", "{[string]: any}"}}, "((T...) -> R...)?");
     builder.declareFunction("ipairs", {"V"}, {{"tab", "{V}"}}, "(({V}, number) -> (number?, V), {V}, number)");
     builder.declareFunction("pcall", {"A...", "R..."}, {{"f", "(A...) -> R..."}, {"...", "A..."}}, "(boolean, R...)");
