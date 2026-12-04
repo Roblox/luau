@@ -24,6 +24,7 @@ LUAU_FASTINT(LuauCompileLoopUnrollThreshold)
 LUAU_FASTINT(LuauCompileLoopUnrollThresholdMaxBoost)
 LUAU_FASTINT(LuauRecursionLimit)
 LUAU_FASTFLAG(LuauCompileTableFoldFix)
+LUAU_FASTFLAG(LuauCompileResolveAliasChains)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauNoInline)
 LUAU_FASTFLAG(LuauOptimizeExportTable)
@@ -4242,6 +4243,84 @@ SETUPVAL R4 U0
 GETIMPORT R4 3 [a]
 RETURN R4 1
 )");
+}
+
+TEST_CASE("TableFieldTypesThroughAliasChain")
+{
+    ScopedFastFlag chains{FFlag::LuauCompileResolveAliasChains, true};
+
+    auto compileTypes = [](const char* source)
+    {
+        Luau::BytecodeBuilder bcb;
+        bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code | Luau::BytecodeBuilder::Dump_Types);
+        bcb.setDumpSource(source);
+
+        Luau::CompileOptions options;
+        options.vectorType = "vector";
+        options.typeInfoLevel = 1;
+
+        Luau::compileOrThrow(bcb, source, options);
+
+        return "\n" + bcb.dumpFunction(0);
+    };
+
+    // Chained alias
+    CHECK_EQ(
+        compileTypes(R"(
+type Vertex = {pos: vector, normal: vector}
+type Alias = Vertex
+
+function foo(v: Alias)
+    local p = v.pos
+    return p
+end
+)"),
+        R"(
+R0: table [argument]
+R1: vector from 0 to 3
+GETTABLEKS R1 R0 K0 ['pos']
+RETURN R1 1
+)"
+    );
+
+    // Generic alias
+    CHECK_EQ(
+        compileTypes(R"(
+type Map<K, V> = { [K]: V }
+type Rec = { n: number }
+type ComponentIndex = Map<string, Rec>
+
+function foo(m: ComponentIndex, k: string)
+    local r = m[k]
+    return r
+end
+)"),
+        R"(
+R0: table [argument]
+R1: string [argument]
+R2: any from 0 to 2
+GETTABLE R2 R0 R1
+RETURN R2 1
+)"
+    );
+
+    // Mutually recursive aliases
+    CHECK_EQ(
+        compileTypes(R"(
+type A = B
+type B = A
+
+function foo(v: A)
+    local p = v.pos
+    return p
+end
+)"),
+        R"(
+R1: any from 0 to 3
+GETTABLEKS R1 R0 K0 ['pos']
+RETURN R1 1
+)"
+    );
 }
 
 TEST_CASE("CostModelRemarks")
