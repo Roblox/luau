@@ -1,0 +1,19 @@
+[flags-on]
+strict = '''
+./analysis/fuzzer/setmetatable_with_only_call_arg.luau(2,1): TypeError: Type function instance setmetatable<unknown, unknown> is uninhabited
+./analysis/fuzzer/setmetatable_with_only_call_arg.luau(3,25): TypeError: Expected this to be 'T, MT', but got 'T...'
+'''
+nonstrict = ""
+runtime = '''
+Warning: unrecognized flag 'LuauFillInUninitializedGlobals'.
+'''
+
+[flags-off]
+strict = '''
+./analysis/fuzzer/setmetatable_with_only_call_arg.luau(2,1): TypeError: Type function instance setmetatable<unknown, unknown> is uninhabited
+./analysis/fuzzer/setmetatable_with_only_call_arg.luau(3,25): TypeError: Expected this to be 'T, MT', but got 'T...'
+'''
+nonstrict = ""
+runtime = '''
+Warning: unrecognized flag 'LuauFillInUninitializedGlobals'.
+'''

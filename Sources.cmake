@@ -1,3 +1,5 @@
+# This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
+
 # Luau.Common Sources
 target_sources(Luau.Common PRIVATE
     Common/include/Luau/Common.h
@@ -259,6 +261,7 @@ target_sources(Luau.Analysis PRIVATE
     Analysis/include/Luau/RequireTracer.h
     Analysis/include/Luau/Scope.h
     Analysis/include/Luau/Simplify.h
+    Analysis/include/Luau/StackPusher.h
     Analysis/include/Luau/StructuralTypeEquality.h
     Analysis/include/Luau/Substitution.h
     Analysis/include/Luau/Subtyping.h
@@ -415,7 +418,6 @@ target_sources(Luau.VM PRIVATE
     VM/src/lvmexecute.cpp
     VM/src/lclass.cpp
     VM/src/lclasslib.cpp
-    VM/src/lvector.cpp
     VM/src/lvmload.cpp
     VM/src/lvmutils.cpp
 
@@ -437,7 +439,6 @@ target_sources(Luau.VM PRIVATE
     VM/src/ltable.h
     VM/src/ltm.h
     VM/src/ludata.h
-    VM/src/lvector.h
     VM/src/lvm.h
 )
 
@@ -594,6 +595,21 @@ if(TARGET Luau.UnitTest)
         tests/main.cpp)
 endif()
 
+if(TARGET Luau.PropTest)
+    file(GLOB_RECURSE LUAU_RAPIDCHECK_SOURCES CONFIGURE_DEPENDS "extern/rapidcheck/src/*.cpp")
+    target_sources(Luau.PropTest PRIVATE
+        ${LUAU_RAPIDCHECK_SOURCES}
+        tests/main.cpp
+        tests/RegisterCallbacks.cpp
+        tests/RegisterCallbacks.h
+        tests/property/TypeGenerators.cpp
+        tests/property/TypeGenerators.h
+        tests/property/SubtypingPropertyFixture.cpp
+        tests/property/SubtypingPropertyFixture.h
+        tests/property/Generators.test.cpp
+        tests/property/Subtyping.test.cpp)
+endif()
+
 if(TARGET Luau.Conformance)
     # Luau.Conformance Sources
     target_sources(Luau.Conformance PRIVATE
@@ -624,7 +640,6 @@ if(TARGET Luau.CLI.Test)
         CLI/src/Repl.cpp
         CLI/src/ReplRequirer.cpp
 
-        tests/ClassRuntimeErrors.test.cpp
         tests/ReplWithPathFixture.h
         tests/ReplWithPathFixture.cpp
         tests/RegisterCallbacks.h

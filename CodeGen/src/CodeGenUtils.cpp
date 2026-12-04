@@ -1,6 +1,8 @@
 // This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "CodeGenUtils.h"
 
+#include "lclass.h"
+#include "lobject.h"
 #include "lvm.h"
 
 #include "lbuiltins.h"
@@ -15,13 +17,13 @@
 #include "lstring.h"
 #include "ltable.h"
 #include "ludata.h"
-#include "lvector.h"
 
 #include <string.h>
 
 LUAU_FASTFLAG(LuauPromoteProto)
 LUAU_FASTFLAG(LuauRuntimeFeedback)
 LUAU_FASTFLAG(LuauCodegenUserdataDirect)
+LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
 
 // All external function calls that can cause stack realloc or Lua calls have to be wrapped in VM_PROTECT
 // This makes sure that we save the pc (in case the Lua call needs to generate a backtrace) before the call,
@@ -276,7 +278,7 @@ Udata* newUserdata(lua_State* L, size_t s, int tag)
 
 LuauVector* newVector(lua_State* L, double x, double y, double z)
 {
-    return luaVec_newvector(L, x, y, z, 0.0);
+    return luaM_newvector(L, x, y, z, 0.0);
 }
 
 void getImport(lua_State* L, StkId res, unsigned id, unsigned pc)
@@ -1200,6 +1202,163 @@ const Instruction* executePREPVARARGS(lua_State* L, const Instruction* pc, StkId
 
     L->base = base;
     L->top = L->ci->top;
+    return pc;
+}
+
+const Instruction* executeNEWCLASS(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+    TValue* ra = VM_REG(LUAU_INSN_A(insn));
+    uint8_t super = LUAU_INSN_B(insn);
+
+    // Load unreified class object from constant table using offset in aux
+    uint32_t aux = *pc++;
+    TValue* kv = VM_KV(aux);
+
+    VM_PROTECT_PC();
+    setobj2s(L, ra, kv);
+
+    LuauClass* newcls = classvalue(ra);
+    newcls->isopen = (LUAU_INSN_C(insn) & 0x1u) != 0; // bottom bit of C is the isopen flag
+
+    if (super != 0xff)
+    {
+        TValue* rb = VM_REG(super);
+
+        if (LUAU_UNLIKELY(!ttisclass(rb)))
+            luaG_typeerror(L, rb, "extend");
+
+        LuauClass* inherited = luaR_inheritclass(L, newcls, classvalue(rb));
+        setclassvalue(L, ra, inherited);
+    }
+
+    return pc;
+}
+
+const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+    uint32_t aux = *pc++;
+    TValue* ra = VM_REG(LUAU_INSN_A(insn));
+    uint8_t visibility = LuauClassMemberVisibility(LUAU_INSN_B(insn));
+    LUAU_ASSERT(visibility == LuauClassMemberVisibility::LCMV_PUBLIC || visibility == LuauClassMemberVisibility::LCMV_PRIVATE);
+    TValue* rc = VM_REG(LUAU_INSN_C(insn));
+    VM_PROTECT_PC();
+    if (visibility == LuauClassMemberVisibility::LCMV_PUBLIC)
+    {
+        TValue* membername = VM_KV(aux);
+        luaR_addpublicstaticmember(L, classvalue(ra), tsvalue(membername), rc);
+    }
+    else
+    {
+        uint8_t pindex = LUAU_INSN_AUX_A(aux);
+        luaR_addprivatestaticmember(L, classvalue(ra), pindex, rc);
+    }
+    return pc;
+}
+
+const Instruction* executeGETPRIVATEFIELD(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+    uint32_t aux = *pc++;
+
+    VM_PROTECT_PC();
+
+    TValue* ra = VM_REG(LUAU_INSN_A(insn));
+
+    TValue* rb = VM_REG(LUAU_INSN_B(insn));
+    if (LUAU_UNLIKELY(!(ttisobject(rb) || ttisclass(rb))))
+        luaG_typeerror(L, rb, "access private field of");
+
+    TValue* clsuv = VM_UV(LUAU_INSN_C(insn));
+    TValue* clsv = ttisupval(clsuv) ? upvalue(clsuv)->v : clsuv;
+    if (LUAU_UNLIKELY(!ttisclass(clsv)))
+        luaG_typeerror(L, clsv, "verify object is an instance of");
+
+    LuauClass* cls = classvalue(clsv);
+
+    if (ttisobject(rb))
+    {
+        LuauObject* inst = objectvalue(rb);
+
+        if (!luaR_isinstance(inst, cls))
+            luaG_runerror(L, "attempt to illegally access private field");
+
+        if (LUAU_INSN_AUX_STATIC(aux))
+        {
+            uint8_t pindex = LUAU_INSN_AUX_A(aux);
+            // If namecall flag is set, put class instance/object into register after target
+            if (LUAU_INSN_AUX_NAMECALL(aux))
+                setobj2s(L, ra + 1, rb);
+            setobj2s(L, ra, luaR_privatestaticmember(cls, pindex));
+        }
+        else
+        {
+            uint32_t pindex = LUAU_INSN_AUX_A(aux) + cls->ownprivatefieldsstart;
+            LUAU_ASSERT(pindex < inst->numberofmembers);
+            // If namecall flag is set, put class instance/object into register after target
+            if (LUAU_INSN_AUX_NAMECALL(aux))
+                setobj2s(L, ra + 1, rb);
+            setobj2s(L, ra, &inst->members[pindex]);
+        }
+    }
+    else
+    {
+        LuauClass* srccls = classvalue(rb);
+
+        if (LUAU_UNLIKELY(!luaR_issubclass(srccls, cls)))
+            luaG_runerror(L, "attempt to illegally access private field of a class");
+        if (LUAU_UNLIKELY(!LUAU_INSN_AUX_STATIC(aux)))
+            luaG_runerror(L, "attempt to access private instance field of a class");
+
+        uint8_t pindex = LUAU_INSN_AUX_A(aux);
+        // If namecall flag is set, put class instance/object into register after target
+        if (LUAU_INSN_AUX_NAMECALL(aux))
+            setobj2s(L, ra + 1, rb);
+        setobj2s(L, ra, luaR_privatestaticmember(cls, pindex));
+    }
+
+    return pc;
+}
+
+const Instruction* executeSETPRIVATEFIELD(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+    uint32_t aux = *pc++;
+
+    TValue* ra = VM_REG(LUAU_INSN_A(insn));
+    TValue* rb = VM_REG(LUAU_INSN_B(insn));
+
+    VM_PROTECT_PC();
+
+    if (!ttisobject(rb))
+        luaG_typeerror(L, rb, "assign private field of");
+
+    TValue* clsuv = VM_UV(LUAU_INSN_C(insn));
+    TValue* clsv = ttisupval(clsuv) ? upvalue(clsuv)->v : clsuv;
+    if (!ttisclass(clsv))
+        luaG_typeerror(L, clsv, "assign private field of");
+
+    LuauObject* inst = objectvalue(rb);
+    LuauClass* cls = classvalue(clsv);
+
+    if (!luaR_isinstance(inst, cls))
+        luaG_runerror(L, "attempt to assign private field of an object with a different class");
+
+    uint32_t pindex = (aux & 0xffu) + cls->ownprivatefieldsstart;
+    LUAU_ASSERT(pindex < inst->numberofmembers);
+
+    setobj2class(L, &inst->members[pindex], ra);
+    luaC_barrier(L, inst, ra);
+
     return pc;
 }
 

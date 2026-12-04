@@ -9,7 +9,7 @@
 #include "doctest.h"
 
 LUAU_FASTFLAG(LuauExportValueSyntax)
-LUAU_FASTFLAG(DebugLuauNoInline)
+LUAU_FASTFLAG(LuauNoInline)
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 LUAU_FASTFLAG(LuauExperimentalIfLocalSyntax)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalSyntax)
@@ -2445,9 +2445,9 @@ TEST_CASE("prettyPrint_function_attributes")
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 
     {
-        ScopedFastFlag noInline{FFlag::DebugLuauNoInline, true};
+        ScopedFastFlag noInline{FFlag::LuauNoInline, true};
         code = R"(
-        @debugnoinline
+        @noinline
         local function t() end
         )";
         CHECK_EQ(code, prettyPrint(code, {}, true).code);

@@ -170,6 +170,10 @@ struct HasPropConstraint
     // compute the type boolean for the success property of the table literal.
     // This causes type checking to fail.
     bool suppressSimplification = false;
+
+    // Is this for an access to a private field of a user defined class?
+    // If this is true, subjectType may be bound to the top object type if it is free
+    bool privateField = false;
 };
 
 // resultType ~ hasIndexer subjectType indexType
@@ -209,6 +213,11 @@ struct AssignPropConstraint
     // not it should in turn decrement the prop count when this constraint is
     // dispatched.
     bool decrementPropCount = false;
+
+    // Is this for an access to a private field of a user deifned class?
+    // Used to propagate the type of the private field to lhsType
+    // lhsType may be bound to the top object type if this is free
+    bool privateField = false;
 };
 
 struct AssignIndexConstraint
@@ -330,13 +339,6 @@ struct Constraint
 
     /**
      * Return the types and type packs that may be mutated by this constraint.
-     * Currently we do not do anything with type packs.
-     * clip with LuauReferenceCountInitializerIsIterative
-     */
-    std::pair<TypeIds, TypePackIds> getMaybeMutatedTypes_DEPRECATED() const;
-
-    /**
-     * Return the types and type packs that may be mutated by this constraint.
      */
     std::pair<TypeIds, TypePackIds> getMaybeMutatedTypesIn(NotNull<TypeArena> currentArena) const;
 };
@@ -362,30 +364,6 @@ const T* get(const Constraint& c)
 {
     return getMutable<T>(asMutable(c));
 }
-
-struct ReferenceCountInitializer_DEPRECATED : TypeOnceVisitor
-{
-    NotNull<TypeIds> mutatedTypes;
-    TypePackIds* mutatedTypePacks;
-    bool traverseIntoTypeFunctions = true;
-
-    explicit ReferenceCountInitializer_DEPRECATED(NotNull<TypeIds> mutatedTypes, NotNull<TypePackIds> mutatedTypePacks);
-
-    bool visit(TypeId ty, const FreeType&) override;
-
-    bool visit(TypeId ty, const BlockedType&) override;
-
-    bool visit(TypeId ty, const PendingExpansionType&) override;
-
-    bool visit(TypeId ty, const TableType& tt) override;
-
-    bool visit(TypeId ty, const ExternType&) override;
-
-    bool visit(TypeId, const TypeFunctionInstanceType& tfit) override;
-
-    bool visit(TypePackId tp, const BlockedTypePack&) override;
-    bool visit(TypePackId tp, const FreeTypePack&) override;
-};
 
 struct ReferenceCountInitializer : IterativeTypeVisitor
 {

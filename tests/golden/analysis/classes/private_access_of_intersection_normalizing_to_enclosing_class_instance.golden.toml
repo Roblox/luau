@@ -1,0 +1,21 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_of_intersection_normalizing_to_enclosing_class_instance.luau(12,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_of_intersection_normalizing_to_enclosing_class_instance.luau(16,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+'''
+nonstrict = ""
+runtime = '''
+2
+3
+'''
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_of_intersection_normalizing_to_enclosing_class_instance.luau(12,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_of_intersection_normalizing_to_enclosing_class_instance.luau(16,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+'''
+nonstrict = ""
+runtime = '''
+2
+3
+'''

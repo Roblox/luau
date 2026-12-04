@@ -123,7 +123,7 @@ typedef struct lua_TValue
 #define setvvalue(L, obj, x, y, z, w) \
     { \
         TValue* i_o = (obj); \
-        LuauVector* i_vec = luaVec_newvector((L), double(x), double(y), double(z), condvector4(double(w), 0)); \
+        LuauVector* i_vec = luaM_newvector((L), double(x), double(y), double(z), condvector4(double(w), 0)); \
         i_o->value.gc = cast_to(GCObject*, i_vec); \
         i_o->tt = LUA_TVECTOR; \
         checkliveness((L)->global, i_o); \

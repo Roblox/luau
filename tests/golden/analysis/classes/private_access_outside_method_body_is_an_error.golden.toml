@@ -1,0 +1,23 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_outside_method_body_is_an_error.luau(16,12): TypeError: Attempt to access private property of class 'Point' outside a method of that class
+./analysis/classes/private_access_outside_method_body_is_an_error.luau(17,17): TypeError: Attempt to access private property of class 'Point' outside a method of that class
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_outside_method_body_is_an_error.luau:15: this object does not have a key named '_x'
+stacktrace:
+./analysis/classes/private_access_outside_method_body_is_an_error.luau:15
+'''
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_outside_method_body_is_an_error.luau(16,12): TypeError: Attempt to access private property of class 'Point' outside a method of that class
+./analysis/classes/private_access_outside_method_body_is_an_error.luau(17,17): TypeError: Attempt to access private property of class 'Point' outside a method of that class
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_outside_method_body_is_an_error.luau:15: this object does not have a key named '_x'
+stacktrace:
+./analysis/classes/private_access_outside_method_body_is_an_error.luau:15
+'''

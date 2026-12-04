@@ -1,0 +1,21 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_of_another_class_instance_is_an_error.luau(17,24): TypeError: Attempt to access private property of class 'Secret' outside a method of that class
+./analysis/classes/private_access_of_another_class_instance_is_an_error.luau(18,25): TypeError: Attempt to access private property of class 'Secret' outside a method of that class
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_of_another_class_instance_is_an_error.luau:17: Attempt to access undefined private field
+stacktrace:
+'''
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_of_another_class_instance_is_an_error.luau(17,24): TypeError: Attempt to access private property of class 'Secret' outside a method of that class
+./analysis/classes/private_access_of_another_class_instance_is_an_error.luau(18,25): TypeError: Attempt to access private property of class 'Secret' outside a method of that class
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_of_another_class_instance_is_an_error.luau:17: Attempt to access undefined private field
+stacktrace:
+'''

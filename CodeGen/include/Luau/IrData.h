@@ -1135,6 +1135,29 @@ enum class IrCmd : uint8_t
     // C: block (if true)
     // D: block (if false)
     JUMP_CMP_PROTOID,
+
+    // Class instructions: currently, unconditionally execute fallback functions
+
+    // A: unsigned int (bytecode instruction index)
+    // B: target VM register of class
+    // C: source VM register of superclass, or -1 if no superclass
+    FALLBACK_NEWCLASS,
+
+    // A: unsigned int (bytecode instruction index)
+    // B: VM register of class
+    // C: VM register with initial value of this member. currently must be a function
+    FALLBACK_NEWCLASSMEMBER,
+
+    // A: unsigned int (bytecode instruction index)
+    // B: target VM register
+    // C: source VM register of class instance or class object
+    // D: 1 if namecall, else 0
+    FALLBACK_GETPRIVATEFIELD,
+
+    // A: unsigned int (bytecode instruction index)
+    // B: source VM register of field value
+    // C: source VM register of class instance or class object
+    FALLBACK_SETPRIVATEFIELD,
 };
 
 enum class IrConstKind : uint8_t

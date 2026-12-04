@@ -1,8 +1,6 @@
 // This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "NativeState.h"
 
-#include "Luau/UnwindBuilder.h"
-
 #include "CodeGenUtils.h"
 
 #include "lbuiltins.h"
@@ -14,6 +12,8 @@
 
 #include <math.h>
 #include <string.h>
+
+LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
 
 namespace Luau
 {
@@ -112,6 +112,14 @@ void initFunctions(NativeContext& context)
     context.executeDUPCLOSURE = executeDUPCLOSURE;
     context.executePREPVARARGS = executePREPVARARGS;
     context.executeSETLIST = executeSETLIST;
+
+    if (FFlag::DebugLuauUserDefinedClassesRuntime)
+    {
+        context.executeNEWCLASS = executeNEWCLASS;
+        context.executeNEWCLASSMEMBER = executeNEWCLASSMEMBER;
+        context.executeGETPRIVATEFIELD = executeGETPRIVATEFIELD;
+        context.executeSETPRIVATEFIELD = executeSETPRIVATEFIELD;
+    }
 }
 
 } // namespace CodeGen

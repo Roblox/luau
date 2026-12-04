@@ -18,11 +18,6 @@
 
 LUAU_FASTFLAG(LuauCodegenMarkUsed)
 LUAU_FASTFLAG(DebugLuauBufferVectorFastcalls)
-LUAU_FASTFLAG(LuauEmitCallFeedback)
-LUAU_FASTFLAG(LuauCompileNoDebugConst)
-LUAU_FASTFLAG(LuauCodegenImprovedExitSync)
-LUAU_FASTFLAG(LuauCompileReuseLocalRegs)
-LUAU_FASTFLAG(LuauLoadRemapOptionalUserdata)
 LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
 LUAU_FASTFLAG(LuauCodegenRuntimeFeedback)
 LUAU_FASTFLAG(LuauCodegenUserdataDirect)
@@ -1238,7 +1233,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "VectorNamecall")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1346,7 +1340,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecall")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1388,7 +1381,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecall2")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1478,7 +1470,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecallChain")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1540,7 +1531,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecallChain2")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1932,7 +1922,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "UserDataNamecall")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -2836,7 +2825,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "TableNodeLoadStoreProp5")
     ensureVectorFloat();
     ensureVectorSize3();
 
-    ScopedFastFlag luauCompileReuseLocalRegs{FFlag::LuauCompileReuseLocalRegs, true};
     ScopedFastFlag luauCodegenMarkUsed{FFlag::LuauCodegenMarkUsed, true};
 
     CHECK_EQ(
@@ -3661,8 +3649,6 @@ bb_6:
 
 TEST_CASE_FIXTURE(LoweringFixture, "ResolvableSimpleMath")
 {
-    ScopedFastFlag luauCompileReuseLocalRegs{FFlag::LuauCompileReuseLocalRegs, true};
-
     CHECK_EQ(
         "\n" + getCodegenHeader(R"(
 type Vertex = { p: vector, uv: vector, n: vector, t: vector, b: vector, h: number }
@@ -3719,8 +3705,6 @@ end
 
 TEST_CASE_FIXTURE(LoweringFixture, "ResolvableFunctionReturns")
 {
-    ScopedFastFlag luauCompileReuseLocalRegs{FFlag::LuauCompileReuseLocalRegs, true};
-
     CHECK_EQ(
         "\n" + getCodegenHeader(R"(
 type Vertex = { p: vector, uv: vector, n: vector, t: vector, b: vector, h: number }
@@ -3904,7 +3888,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "ForInManualAnnotation")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(
@@ -4001,7 +3984,6 @@ bb_9:
 
 TEST_CASE_FIXTURE(LoweringFixture, "ForInAutoAnnotationIpairs")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenHeader(R"(
@@ -4030,7 +4012,6 @@ end
 
 TEST_CASE_FIXTURE(LoweringFixture, "ForInAutoAnnotationPairs")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenHeader(R"(
@@ -4454,7 +4435,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "CustomUserdataMapping")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // This test requires runtime component to be present
     if (!Luau::CodeGen::isSupported())
@@ -5373,7 +5353,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "BufferRelatedIndicesPositiveLoopRangeBase")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // TODO: opportunity 1 - buffer.len is not a fastcall, but under safe env we can treat it like one and read buffer len field
     // TODO: opportunity 2 - range of 'i' is known, we can check it in loop header
@@ -8138,7 +8117,6 @@ bb_linear_9:
 
 TEST_CASE_FIXTURE(LoweringFixture, "TableOperationTagSuggestion2")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(
@@ -8443,9 +8421,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "OptionalUserdataTypeRemapping")
     if (!Luau::CodeGen::isSupported())
         return;
 
-    ScopedFastFlag remapOptional{FFlag::LuauLoadRemapOptionalUserdata, true};
-    ScopedFastFlag luauCompileNoDebugConst{FFlag::LuauCompileNoDebugConst, true};
-
     // Argument types
     CHECK_EQ(
         "\n" + getCodegenAssembly(
@@ -8571,6 +8546,109 @@ bb_fallback_1:
   SET_SAVEDPC 9u
   CALL R3, 1i, 1i
   JUMP bb_2
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "ClassFallbackNewClass")
+{
+    ScopedFastFlag debugLuauUserDefinedClasses{FFlag::DebugLuauUserDefinedClasses, true};
+    ScopedFastFlag debugLuauUserDefinedClassesRuntime{FFlag::DebugLuauUserDefinedClassesRuntime, true};
+
+    assemblyOptions.includeCfgInfo = Luau::CodeGen::IncludeCfgInfo::Yes;
+    assemblyOptions.includeRegFlowInfo = Luau::CodeGen::IncludeRegFlowInfo::Yes;
+
+    // Base class has no superclass register, derived class reads the base class register
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(R"(
+local function foo()
+    local class Animal
+        public species: string
+        function live(self)
+            return 1
+        end
+        private function _hidden(self)
+            return 2
+        end
+    end
+    local class Cat extends Animal
+    end
+    return Cat
+end
+)"),
+        R"(
+; function live($arg0) line 5
+bb_bytecode_0:
+  STORE_DOUBLE R1, 1
+  STORE_TAG R1, tnumber
+  INTERRUPT 1u
+  RETURN R1, 1i
+; function _hidden($arg0) line 8
+bb_bytecode_0:
+  STORE_DOUBLE R1, 2
+  STORE_TAG R1, tnumber
+  INTERRUPT 1u
+  RETURN R1, 1i
+; function foo() line 2
+bb_bytecode_0:
+  FALLBACK_NEWCLASS 0u, R0, undef
+  FALLBACK_DUPCLOSURE 2u, R1, K2 ()
+  FALLBACK_NEWCLASSMEMBER 3u, R0, R1
+  FALLBACK_DUPCLOSURE 5u, R1, K4 ()
+  FALLBACK_NEWCLASSMEMBER 6u, R0, R1
+  FALLBACK_NEWCLASS 8u, R1, R0
+  INTERRUPT 10u
+  RETURN R1, 1i
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "ClassFallbackPrivateFields")
+{
+    ScopedFastFlag debugLuauUserDefinedClasses{FFlag::DebugLuauUserDefinedClasses, true};
+    ScopedFastFlag debugLuauUserDefinedClassesRuntime{FFlag::DebugLuauUserDefinedClassesRuntime, true};
+
+    assemblyOptions.includeCfgInfo = Luau::CodeGen::IncludeCfgInfo::Yes;
+    assemblyOptions.includeRegFlowInfo = Luau::CodeGen::IncludeRegFlowInfo::Yes;
+
+    // Covers private field reads and writes, and a private method call which defines both the method and 'self' registers
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(R"(
+class C
+    private _x: number
+    private function _helper(self)
+        return self._x
+    end
+    function set(self, x)
+        self._x = x
+    end
+    function get(self)
+        return self:_helper()
+    end
+end
+)"),
+        R"(
+; function _helper($arg0) line 4
+bb_bytecode_0:
+; in regs: R0
+  FALLBACK_GETPRIVATEFIELD 0u, R1, R0, 0u
+  INTERRUPT 2u
+  RETURN R1, 1i
+; function set($arg0, $arg1) line 7
+bb_bytecode_0:
+; in regs: R0, R1
+  FALLBACK_SETPRIVATEFIELD 0u, R1, R0
+  INTERRUPT 2u
+  RETURN R0, 0i
+; function get($arg0) line 10
+bb_bytecode_0:
+; in regs: R0
+  FALLBACK_GETPRIVATEFIELD 0u, R1, R0, 1u
+  INTERRUPT 2u
+  SET_SAVEDPC 3u
+  CALL R1, 1i, -1i
+  INTERRUPT 3u
+  RETURN R1, -1i
 )"
     );
 }

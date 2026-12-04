@@ -20,7 +20,6 @@
 using namespace Luau;
 using namespace Luau::Bytecode;
 
-LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTFLAG(LuauInlinerNamecallSelfFromMove)
 
 namespace
@@ -266,7 +265,6 @@ TEST_SUITE_BEGIN("BytecodeInliner");
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "simple_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -311,7 +309,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "simple_inlining_undercall")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -361,7 +358,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "simple_inlining_under_return")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -400,7 +396,6 @@ RETURN R1 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "namecall_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
     ScopedFastFlag namecallSelfFromMove{FFlag::LuauInlinerNamecallSelfFromMove, true};
 
     /*
@@ -464,7 +459,6 @@ RETURN R3 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "early_return_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -520,7 +514,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "multi_return_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -579,7 +572,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "var_return_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // If target contains vararg returns it cannot be inlined.
     REQUIRE(!compileAndInline(R"(
@@ -596,7 +588,6 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "var_return_inlining")
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_func_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -659,7 +650,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "mixed_vararg_func_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -693,8 +683,9 @@ GETUPVAL R1 U0
 MOVE R2 R0
 LOADK R3 K0 [100]
 CMPPROTO R1 #0 L0
+MOVE R4 R2
 MOVE R5 R3
-ADD R6 R2 R5
+ADD R6 R4 R5
 MOVE R1 R6
 JUMP L1
 L0: CALLFB R1 2 1 [-1]
@@ -708,7 +699,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "mixed_vararg_func_inlining_nil_factory")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -744,9 +734,11 @@ GETUPVAL R1 U0
 MOVE R2 R0
 LOADK R3 K0 [100]
 CMPPROTO R1 #0 L0
+MOVE R4 R2
+MOVE R5 R3
 LOADNIL R6
 LOADNIL R7
-ADD R10 R2 R3
+ADD R10 R4 R5
 ADD R9 R10 R6
 ADD R8 R9 R7
 MOVE R1 R8
@@ -761,7 +753,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_func_vararg_multi_usage")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -820,7 +811,6 @@ RETURN R0 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_func_vararg_multi_usage_2")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -860,9 +850,10 @@ LOADK R1 K0 [10]
 LOADK R2 K1 [20]
 LOADK R3 K2 [30]
 CMPPROTO R0 #0 L0
+MOVE R4 R1
 NEWTABLE R5 0 2
 LOADK R6 K3 [1]
-MOVE R7 R1
+MOVE R7 R4
 MOVE R8 R2
 MOVE R9 R3
 SETLIST R5 R6 4 [1]
@@ -878,7 +869,6 @@ RETURN R0 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "loop_phis")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -946,7 +936,6 @@ RETURN R1 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "preserve_loop_phi_registers_when_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     auto res = compileAndInline(R"(
         local function inlinee(t)
@@ -992,7 +981,6 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "preserve_loop_phi_registers_when_inli
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "retain_target_on_block_split")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -1051,7 +1039,6 @@ L3: RETURN R1 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1089,7 +1076,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_chained")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // Multiple arithmetic ops that should all fold
     std::string result = inlineAndPrint(
@@ -1128,7 +1114,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_div_by_zero")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // Division by zero should fold to inf
     std::string result = inlineAndPrint(
@@ -1165,7 +1150,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_with_branch")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1205,7 +1189,6 @@ RETURN R1 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_with_branches")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1245,7 +1228,6 @@ RETURN R0 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_with_for_loop")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1292,7 +1274,6 @@ RETURN R1 1
 // tests JUMPIF(NOT)LT path in evaluateComparisonCondition
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_prunes_ordering_branch")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1330,7 +1311,6 @@ RETURN R0 1
 // JUMPIFEQ equality comparison folding
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_prunes_equality_branch")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1369,7 +1349,6 @@ RETURN R0 1
 // constant string argument compared against a string literal tests evaluateXeqkCondition
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_string_equality")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1408,7 +1387,6 @@ RETURN R0 1
 // the missing parameter is treated as a LOADNIL, which SCCP can fold to prune `return 1`
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_nil_argument")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1447,7 +1425,6 @@ RETURN R0 1
 //  when the caller passes runtime values, no operand is constant, so the inlined ADD must survive unfolded
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "does_not_fold_runtime_arguments")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1566,7 +1543,6 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "graph_builds_loop_exit_phi_for_downst
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "empty_inlinee_with_vararg")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     REQUIRE_EQ(
         "\n" + inlineAndPrint(R"(
@@ -1583,6 +1559,7 @@ GETUPVAL R1 U0
 GETUPVAL R2 U0
 CMPPROTO R2 #0 L0
 LOADNIL R3
+MOVE R4 R3
 LOADNIL R2
 JUMP L1
 L0: CALLFB R2 0 1 [-1]
@@ -1594,7 +1571,6 @@ RETURN R0 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "empty_varargs_sequence_in_setlist")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     REQUIRE_EQ(
         "\n" + inlineAndPrint(R"(
@@ -1620,7 +1596,6 @@ RETURN R0 0
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "empty_varargs_sequence_in_for_loop")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     REQUIRE_EQ(
         "\n" + inlineAndPrint(R"(
@@ -1638,6 +1613,7 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "empty_varargs_sequence_in_for_loop")
 GETUPVAL R0 U0
 CMPPROTO R0 #0 L2
 LOADNIL R1
+MOVE R2 R1
 LOADNIL R3
 LOADNIL R4
 LOADNIL R5
@@ -1655,7 +1631,6 @@ RETURN R0 0
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_in_loops_phi")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     REQUIRE_EQ(
         "\n" + inlineAndPrint(R"(
@@ -1689,7 +1664,6 @@ L4: RETURN R0 0
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_removes_unreachable_closeupvals_block")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::vector<CompTimeBcFunction> graphs = buildGraphs(R"(
         local function caller()
@@ -1736,7 +1710,6 @@ bb_1 (exit):
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_removes_unreachable_closeupvals_scc")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::vector<CompTimeBcFunction> graphs = buildGraphs(R"(
         local function caller(x)
@@ -1786,7 +1759,6 @@ bb_1 (exit):
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_projection_in_return_phi")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     REQUIRE_EQ(
         "\n" + inlineAndPrint(R"(
@@ -1803,7 +1775,8 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_projection_in_return_phi")
 GETUPVAL R1 U0
 MOVE R2 R0
 CMPPROTO R1 #0 L1
-MOVE R4 R2
+MOVE R3 R2
+MOVE R4 R3
 JUMPIFNOT R4 L0
 LOADNIL R4
 L0: MOVE R1 R4
@@ -1816,7 +1789,6 @@ RETURN R1 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_sub_constant_lhs_is_negation_not_move")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     REQUIRE_EQ(
         "\n" + inlineAndPrint(
@@ -1849,7 +1821,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_div_constant_lhs_one_is_reciprocal_not_move")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     REQUIRE_EQ(
         "\n" + inlineAndPrint(
@@ -1882,7 +1853,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_jumpxeqkb_bool_immediate_value")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     REQUIRE_EQ(
         "\n" + inlineAndPrint(
@@ -1915,7 +1885,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_removes_inlined_moves")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
     std::string_view src = R"(
         local function inlinee(a, b)
             return a + (b or 42)
@@ -1984,51 +1953,8 @@ RETURN R2 1
 )");
 }
 
-TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_preserves_fastcall_and_loop_layouts")
-{
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, false};
-
-    std::vector<CompTimeBcFunction> graphs = buildGraphs(
-        R"(
-        local function sumValues(values)
-            local total = math.abs(values.x)
-            for _, value in pairs(values) do
-                total += value
-            end
-            return total
-        end
-
-        return sumValues
-    )",
-        2
-    );
-
-    CompTimeBcFunction* function = nullptr;
-    for (CompTimeBcFunction& graph : graphs)
-        if (graph.debugname == "sumValues")
-            function = &graph;
-    REQUIRE(function);
-
-    SlotAllocationResult allocation = allocateSlots(*function);
-    CHECK_FALSE(allocation);
-    CHECK_EQ("\n" + printFunction(*function), R"(
-GETTABLEKS R2 R0 K0 ['x']
-FASTCALL1 2 R2 L0
-GETIMPORT R1 3 [math.abs]
-CALL R1 1 1
-L0: GETIMPORT R2 5 [pairs]
-MOVE R3 R0
-CALL R2 1 3
-FORGPREP_NEXT R2 L2
-L1: ADD R1 R1 R6
-L2: FORGLOOP R2 L1 2
-RETURN R1 1
-)");
-}
-
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_preserves_required_parallel_copies")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
     std::string_view src = R"(
         local function inlinee(a, b)
             local c = a
@@ -2097,7 +2023,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_keeps_generic_for_key_value_pair_in_frame")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::optional<std::pair<CompTimeBcFunction, CompTimeBcFunction>> result = compileAndInline(R"(
         local function inlinee(values)
@@ -2134,7 +2059,6 @@ RETURN R1 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_keeps_all_generic_for_results_in_frame")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::optional<std::pair<CompTimeBcFunction, CompTimeBcFunction>> result = compileAndInline(R"(
         local function inlinee(values)
@@ -2159,7 +2083,6 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_keeps_all_generic_for
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_keeps_unread_call_results_in_frame")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // most results are never read, so inlining materializes no projection for them, yet CALL still writes all five
     std::optional<std::pair<CompTimeBcFunction, CompTimeBcFunction>> result = compileAndInline(R"(
@@ -2262,7 +2185,6 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_keeps_newclass_superc
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "slot_allocation_keeps_inlined_namecall_self_in_register")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
     ScopedFastFlag namecallSelfFromMove{FFlag::LuauInlinerNamecallSelfFromMove, true};
 
     std::optional<std::pair<CompTimeBcFunction, CompTimeBcFunction>> result = compileAndInline(R"(
@@ -2307,7 +2229,6 @@ RETURN R3 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "folds_inlined_function_with_dead_loop")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     auto res = compileAndInline(R"(
         local function inlinee(l0, ...)
@@ -2334,7 +2255,6 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "folds_inlined_function_with_dead_loop
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "feedback_slots_after_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     auto res = compileAndInline(
         R"(
@@ -2397,7 +2317,6 @@ bb_1 (exit):
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "inlinee_feedback_slots_after_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     auto res = compileAndInline(
         R"(
@@ -2463,7 +2382,6 @@ bb_1 (exit):
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "construct_feedback_slot_after_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
     ScopedFastFlag debugLuauUserDefinedClasses{FFlag::DebugLuauUserDefinedClasses, true};
 
     auto res = compileAndInline(R"(
@@ -2533,7 +2451,6 @@ bb_1 (exit):
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "parser_does_not_reference_removed_phi")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::vector<CompTimeBcFunction> graphs = buildGraphs(R"(
         local function f7(a8)

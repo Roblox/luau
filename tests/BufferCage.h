@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include <vector>
+
 // the cage reserves 24 gb of virtual address space (16 gb cage + 4 gb runway on each side),
 // which cannot fit into a 32-bit process, so the cage is 64-bit only
 #if defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__)
@@ -12,12 +14,6 @@
 
 struct BufferCage
 {
-    // we keep a bounded set of freed ranges committed so that hot allocation sizes
-    // don't pay for mprotect/VirtualAlloc and fresh page faults on every reuse
-    static constexpr uint64_t kMaxCachedRanges = 256;
-    static constexpr uint64_t kMaxCachedRangeSize = 1 << 20;
-    static constexpr uint64_t kMaxCachedBytes = 8 << 20;
-
     // where the cage starts
     void* base = nullptr;
     // where the backing memory starts
@@ -27,15 +23,13 @@ struct BufferCage
     uint64_t pageSize = 0;
     uint64_t nextOffset = 0;
 
-    struct CachedRange
+    struct FreeRange
     {
-        void* pointer = nullptr;
+        uint64_t offset = 0;
         uint64_t size = 0;
     };
 
-    CachedRange cachedRanges[kMaxCachedRanges];
-    size_t cachedRangeCount = 0;
-    uint64_t cachedBytes = 0;
+    std::vector<FreeRange> freeRanges;
 
     int lastAllocationType = -1;
 
@@ -50,6 +44,7 @@ struct BufferCage
 
     bool commit(uint64_t offset, uint64_t size) const;
     bool decommit(uint64_t offset, uint64_t size) const;
+    void freeRange(void* pointer, size_t size);
 
     static void* frealloc(void* cage, void* pointer, size_t oldSize, size_t newSize, int type);
 };

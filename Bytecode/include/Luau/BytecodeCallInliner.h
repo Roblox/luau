@@ -781,6 +781,19 @@ struct CallInliner
 
         fillUnderCallArguments();
 
+        if (target.is_vararg)
+        {
+            // PREPVARARGS relocates fixed parameters, but loop phis retain those callee registers after inlining
+            for (Reg param = 0; param < target.numparams; ++param)
+            {
+                BcMove move = BcMove<VmConst>::create(caller);
+                move.setSrc(callParams[param]);
+                move.setOutReg(mapToCallerReg(param));
+                move.appendTo(mapBlockOp(target.entryBlock));
+                callParams[param] = move.op();
+            }
+        }
+
         findTargetCallProjections();
 
         if (!migrateBlocks(nextBlock))

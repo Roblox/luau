@@ -19,8 +19,8 @@
 #include <limits.h>
 #include <math.h>
 
-LUAU_FASTFLAGVARIABLE(LuauCodegenUpdateSafeEnvList)
 LUAU_FASTFLAGVARIABLE(LuauCodegenCmpAnySideEffecting)
+LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
 
 namespace Luau
 {
@@ -434,6 +434,12 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::BUFFER_READF32X4:
         return IrValueKind::Tvalue;
     case IrCmd::JUMP_CMP_PROTOID:
+        return IrValueKind::None;
+    case IrCmd::FALLBACK_NEWCLASS:
+    case IrCmd::FALLBACK_NEWCLASSMEMBER:
+    case IrCmd::FALLBACK_GETPRIVATEFIELD:
+    case IrCmd::FALLBACK_SETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
         return IrValueKind::None;
     }
 

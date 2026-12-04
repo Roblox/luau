@@ -1,0 +1,21 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_of_table_field_inside_method_is_an_error.luau(11,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_of_table_field_inside_method_is_an_error.luau(15,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_of_table_field_inside_method_is_an_error.luau:15: Attempt to access undefined private field
+stacktrace:
+'''
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_of_table_field_inside_method_is_an_error.luau(11,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_of_table_field_inside_method_is_an_error.luau(15,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_of_table_field_inside_method_is_an_error.luau:15: Attempt to access undefined private field
+stacktrace:
+'''

@@ -1,0 +1,17 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_prop_assignment_of_wrong_type_is_an_error.luau(8,25): TypeError: Expected this to be 'number', but got 'string'
+./analysis/classes/private_prop_assignment_of_wrong_type_is_an_error.luau(13,23): TypeError: Expected this to be 'string?', but got 'number'
+./analysis/classes/private_prop_assignment_of_wrong_type_is_an_error.luau(19,26): TypeError: Expected this to be 'number', but got 'boolean'
+'''
+nonstrict = ""
+runtime = ""
+
+[flags-off]
+strict = '''
+./analysis/classes/private_prop_assignment_of_wrong_type_is_an_error.luau(8,25): TypeError: Expected this to be 'number', but got 'string'
+./analysis/classes/private_prop_assignment_of_wrong_type_is_an_error.luau(13,23): TypeError: Expected this to be 'string?', but got 'number'
+./analysis/classes/private_prop_assignment_of_wrong_type_is_an_error.luau(19,26): TypeError: Expected this to be 'number', but got 'boolean'
+'''
+nonstrict = ""
+runtime = ""

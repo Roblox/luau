@@ -27,7 +27,6 @@ LUAU_FASTINT(LuauTypeInferTypePackLoopLimit)
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_FASTFLAG(DebugLuauMagicTypes)
 LUAU_FASTFLAG(DebugLuauForbidInternalTypes)
-LUAU_FASTFLAG(LuauImproveUniqueTableWidthSubtyping)
 
 using namespace Luau;
 
@@ -3167,6 +3166,20 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "fuzzer_globals_in_type_functions_arent_defin
         export type function t6()
         function _()
         end
+        end
+    )"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "fuzzer_globals_in_type_functions_arent_captured")
+{
+    LUAU_REQUIRE_ERRORS(check(R"(
+        @_
+        type function t0<A>(l0)
+            if _ then
+                _ = if _._ then ""
+            end
+        end
+        function _()
         end
     )"));
 }

@@ -25,16 +25,12 @@
 #include <optional>
 #include <vector>
 
-LUAU_FASTFLAG(LuauBetterMetatableStringification);
-
 LUAU_FASTFLAG(DebugLuauFreezeArena)
 LUAU_FASTFLAG(DebugLuauForceAllNewSolverTests)
 LUAU_FASTFLAG(DebugLuauForceAllOldSolverTests)
 
 LUAU_FASTFLAG(DebugLuauAlwaysShowConstraintSolvingIncomplete);
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
-LUAU_FASTFLAG(LuauBetterInferredGenericNames)
-LUAU_FASTFLAG(LuauSplitIceHandler)
 
 #define DOES_NOT_PASS_NEW_SOLVER_GUARD_IMPL(line) ScopedFastFlag sff_##line{FFlag::DebugLuauForceOldSolver, !FFlag::DebugLuauForceAllNewSolverTests};
 
@@ -187,10 +183,6 @@ struct Fixture
     // This makes sure that errant cases of constraint solving failing to complete still pop up in tests.
     ScopedFastFlag sff_DebugLuauAlwaysShowConstraintSolvingIncomplete{FFlag::DebugLuauAlwaysShowConstraintSolvingIncomplete, true};
 
-    ScopedFastFlag sff_LuauBetterMetatableStringification{FFlag::LuauBetterMetatableStringification, true};
-    ScopedFastFlag sff_LuauBetterInferredGenericNames{FFlag::LuauBetterInferredGenericNames, true};
-    ScopedFastFlag sff_LuauSplitIceHandler{FFlag::LuauSplitIceHandler, true};
-
     TestFileResolver fileResolver;
     TestConfigResolver configResolver;
     NullModuleResolver moduleResolver;
@@ -215,6 +207,8 @@ struct Fixture
     void registerTestTypes();
 
     LoadDefinitionFileResult loadDefinition(const std::string& source, bool forAutocomplete = false);
+    LoadDefinitionFileResult tryLoadDefinition(const std::string& source, bool forAutocomplete = false);
+
     // TODO: test theory about dynamic dispatch
     NotNull<BuiltinTypes> getBuiltins();
     const BuiltinTypeFunctions& getBuiltinTypeFunctions();

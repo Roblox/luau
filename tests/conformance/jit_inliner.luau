@@ -1,6 +1,19 @@
 -- This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
 
-const INLINING_THREASHOLD = 64
+const INLINING_THRESHOLD = 64
+
+do
+    local function positive(n)
+        return n > 0
+    end
+    local function caller(n)
+        return positive(n) and 7 or 11
+    end
+    for i = 1, INLINING_THRESHOLD do
+        assert(caller(-i) == 11)
+        assert(caller(i) == 7)
+    end
+end
 
 do
     local function compute(a, b)
@@ -20,7 +33,7 @@ do
         return compute(2.0, 0.5)
     end
 
-    for _ = 1, INLINING_THREASHOLD do
+    for _ = 1, INLINING_THRESHOLD do
         assert(caller() == 56.0)
     end
 end
@@ -38,7 +51,7 @@ do
         else return 0 end
     end
 
-    for i = 0, INLINING_THREASHOLD do
+    for i = 0, INLINING_THRESHOLD do
         local v = selectPath(2, i, 10, 3)
         local w = clamp(v, 0, 1000)
         assert(w == i * 3)
@@ -55,7 +68,7 @@ do
         inlinee()
     end
 
-    for _ = 1, INLINING_THREASHOLD do
+    for _ = 1, INLINING_THRESHOLD do
         caller()
     end
 end
@@ -81,7 +94,7 @@ do
         return #r * 10000 + r[3] * 100 + r[5]
     end
 
-    for _ = 1, INLINING_THREASHOLD do
+    for _ = 1, INLINING_THRESHOLD do
         assert(run() == 50709, "vararg select must not be miscompiled by inlining")
     end
 end
@@ -99,11 +112,32 @@ do
         return (recursive(n))
     end
 
-    for _ = 1, INLINING_THREASHOLD do
+    for _ = 1, INLINING_THRESHOLD do
         assert(caller(0) == 0)
     end
 
     assert(caller(1) == 0)
+end
+
+do
+    local function rotate(first, second, ...)
+        for _ in {...} do
+            first, second = second, first
+        end
+        return first, second
+    end
+
+    local function caller(value)
+        local first, second = rotate(value, "other", true, true, true)
+        local missingFirst, missingSecond = rotate(value)
+        return first, second, missingFirst, missingSecond
+    end
+
+    for i = 1, INLINING_THRESHOLD do
+        local first, second, missingFirst, missingSecond = caller(i)
+        assert(first == "other" and second == i)
+        assert(missingFirst == i and missingSecond == nil)
+    end
 end
 
 class InlinedPoint
@@ -124,7 +158,7 @@ do
         return marker, point
     end
 
-    for i = 1, INLINING_THREASHOLD do
+    for i = 1, INLINING_THRESHOLD do
         local marker, point = caller(i)
         assert(marker == "caller constant")
         assert(point.x == i)

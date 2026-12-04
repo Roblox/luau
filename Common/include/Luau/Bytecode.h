@@ -464,7 +464,6 @@ enum LuauOpcode
     // C: jump offset to get to following CALL
     LOP_FASTPCALL,
 
-
     // The following instructions appear only in experimental bytecode versions and are subject to change
 
     // NEWCLASS: reify a class object

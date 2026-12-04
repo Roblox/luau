@@ -8,7 +8,6 @@
 #include "lfunc.h"
 #include "lobject.h"
 #include "lstring.h"
-#include "lvector.h"
 
 #include "lgc.h"
 #include "lmem.h"
@@ -17,8 +16,6 @@
 
 #include <string.h>
 
-LUAU_FASTFLAGVARIABLE(LuauCostModel)
-LUAU_FASTFLAGVARIABLE(LuauLoadRemapOptionalUserdata)
 LUAU_FASTFLAGVARIABLE(LuauLoadExplicitGcDisable)
 
 template<typename T>
@@ -233,7 +230,6 @@ static void resolveImportSafe(lua_State* L, LuaTable* env, TValue* k, uint32_t i
 
 static uint8_t remapUserdataType(uint8_t type, uint8_t* userdataRemapping, uint32_t count)
 {
-    LUAU_ASSERT(FFlag::LuauLoadRemapOptionalUserdata);
     uint8_t tag = type & ~LBC_TYPE_OPTIONAL_BIT;
     uint8_t optional = type & LBC_TYPE_OPTIONAL_BIT;
     uint32_t index = uint32_t(tag - LBC_TYPE_TAGGED_USERDATA_BASE);
@@ -258,19 +254,7 @@ static void remapUserdataTypes(char* data, size_t size, uint8_t* userdataRemappi
 
         // Skip two bytes of function type introduction
         for (uint32_t i = 2; i < typeSize; i++)
-        {
-            if (FFlag::LuauLoadRemapOptionalUserdata)
-            {
-                types[i] = remapUserdataType(types[i], userdataRemapping, count);
-            }
-            else
-            {
-                uint32_t index = uint32_t(types[i] - LBC_TYPE_TAGGED_USERDATA_BASE);
-
-                if (index < count)
-                    types[i] = userdataRemapping[index];
-            }
-        }
+            types[i] = remapUserdataType(types[i], userdataRemapping, count);
 
         offset += typeSize;
     }
@@ -280,19 +264,7 @@ static void remapUserdataTypes(char* data, size_t size, uint8_t* userdataRemappi
         uint8_t* types = (uint8_t*)data + offset;
 
         for (uint32_t i = 0; i < upvalCount; i++)
-        {
-            if (FFlag::LuauLoadRemapOptionalUserdata)
-            {
-                types[i] = remapUserdataType(types[i], userdataRemapping, count);
-            }
-            else
-            {
-                uint32_t index = uint32_t(types[i] - LBC_TYPE_TAGGED_USERDATA_BASE);
-
-                if (index < count)
-                    types[i] = userdataRemapping[index];
-            }
-        }
+            types[i] = remapUserdataType(types[i], userdataRemapping, count);
 
         offset += upvalCount;
     }
@@ -301,17 +273,7 @@ static void remapUserdataTypes(char* data, size_t size, uint8_t* userdataRemappi
     {
         for (uint32_t i = 0; i < localCount; i++)
         {
-            if (FFlag::LuauLoadRemapOptionalUserdata)
-            {
-                data[offset] = char(remapUserdataType(uint8_t(data[offset]), userdataRemapping, count));
-            }
-            else
-            {
-                uint32_t index = uint32_t(data[offset] - LBC_TYPE_TAGGED_USERDATA_BASE);
-
-                if (index < count)
-                    data[offset] = userdataRemapping[index];
-            }
+            data[offset] = char(remapUserdataType(uint8_t(data[offset]), userdataRemapping, count));
 
             offset += 2;
             readVarInt(data, size, offset);

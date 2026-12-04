@@ -44,15 +44,15 @@ LUAU_FASTFLAGVARIABLE(LuauDisallowRedefiningBuiltinTypes)
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 LUAU_FASTFLAGVARIABLE(DebugLuauCFG)
 LUAU_FASTFLAG(LuauCyclicRequireTypeInference)
-LUAU_FASTFLAG(LuauSetmetatableOverrides)
 LUAU_FASTFLAGVARIABLE(LuauExperimentalIfLocalAnalysis)
-LUAU_FLAGVERSION(LuauExperimentalIfLocalAnalysis, 2)
+LUAU_FLAGVERSION(LuauExperimentalIfLocalAnalysis, 3)
 LUAU_FASTFLAG(LuauTraverseScopeToFunction)
-LUAU_FASTFLAGVARIABLE(LuauUnconditionallyVisitTypeAliasParams)
 LUAU_FASTFLAGVARIABLE(LuauBanGlobalsInTypeFunctions)
-LUAU_FLAGVERSION(LuauBanGlobalsInTypeFunctions, 2)
+LUAU_FLAGVERSION(LuauBanGlobalsInTypeFunctions, 3)
 LUAU_FASTFLAGVARIABLE(LuauFillInUninitializedGlobals)
+LUAU_FLAGVERSION(LuauFillInUninitializedGlobals, 2)
 LUAU_FASTFLAGVARIABLE(LuauExperimentalWhileLocalAnalysis)
+LUAU_FLAGVERSION(LuauExperimentalWhileLocalAnalysis, 2)
 
 namespace Luau
 {
@@ -1249,6 +1249,10 @@ ClassDeclRecord ConstraintGenerator::prototypeClass(const ScopePtr& scope, AstSt
     ExternType::Props props;
     TableType::Props instanceMetatableProps;
     DenseHashMap<AstName, TypeId> memberTypes;
+    DenseHashMap<Name, TypeId> privateStaticProps;
+    DenseHashMap<Name, Location> privateStaticPropLocations;
+    DenseHashMap<Name, TypeId> privateProps;
+    DenseHashMap<Name, Location> privatePropLocations;
 
     bool hasExplicitConstructor = false;
     TypeId constructorTy = nullptr;
@@ -1264,17 +1268,30 @@ ClassDeclRecord ConstraintGenerator::prototypeClass(const ScopePtr& scope, AstSt
                         return;
 
                     auto [propertyType, _] = memberTypes.try_insert(classProp.name, arena->addType(BlockedType{}));
-                    auto& p = props[classProp.name.value];
 
-                    // This needs to be blocked initially: if this type refers
-                    // to a type that contains a typeof or an alias that we have
-                    // yet to define, then we'll ICE or misbehave.
-                    p = Property::rw(propertyType);
-                    p.location = classProp.nameLocation;
+                    switch (classProp.access)
+                    {
+                    case AstClassAccess::Public:
+                    {
+                        auto& p = props[classProp.name.value];
 
-                    // We make the default constructor take read-only args. This is true, in that we do not write to the table you pass for
-                    // constructing an object.
-                    defaultConstructorProps[classProp.name.value] = Property::readonly(propertyType);
+                        // This needs to be blocked initially: if this type refers
+                        // to a type that contains a typeof or an alias that we have
+                        // yet to define, then we'll ICE or misbehave.
+                        p = Property::rw(propertyType);
+                        p.location = classProp.nameLocation;
+
+                        // We make the default constructor take read-only args. This is true, in that we do not write to the table you pass for
+                        // constructing an object.
+                        defaultConstructorProps[classProp.name.value] = Property::readonly(propertyType);
+                    }
+                    break;
+                    case AstClassAccess::Private:
+                        privateProps[classProp.name.value] = propertyType;
+                        privatePropLocations[classProp.name.value] = classProp.nameLocation;
+                        break;
+                    }
+                    
                 },
                 [&](const AstClassMethod& method)
                 {
@@ -1283,23 +1300,34 @@ ClassDeclRecord ConstraintGenerator::prototypeClass(const ScopePtr& scope, AstSt
 
                     auto [propertyType, _] = memberTypes.try_insert(method.functionName, arena->addType(BlockedType{}));
 
-                    auto prop = Property::readonly(propertyType);
-                    prop.location = method.nameLocation;
-                    staticProps[method.functionName.value] = prop;
-
-                    // The parser will report an error for classes that define disallowed metamethods.
-                    // The RFC also requires that it is a syntax error for methods to have __ in their name whose name is not in the
-                    // validClassMetamethod set.
-                    if (isValidClassMetamethod(method.functionName.value))
-                        instanceMetatableProps[method.functionName.value] = prop;
-                    else
-                        props[method.functionName.value] = prop;
-
-                    if (method.functionName == "__init")
+                    switch (method.access)
                     {
-                        hasExplicitConstructor = true;
-                        constructorTy = arena->addType(BlockedType{});
+                    case AstClassAccess::Public:
+                    {
+                        auto prop = Property::readonly(propertyType);
+                        prop.location = method.nameLocation;
+                        staticProps[method.functionName.value] = prop;
+
+                        // The parser will report an error for classes that define disallowed metamethods.
+                        // The RFC also requires that it is a syntax error for methods to have __ in their name whose name is not in the
+                        // validClassMetamethod set.
+                        if (isValidClassMetamethod(method.functionName.value))
+                            instanceMetatableProps[method.functionName.value] = prop;
+                        else
+                            props[method.functionName.value] = prop;
+
+                        if (method.functionName == "__init")
+                        {
+                            hasExplicitConstructor = true;
+                            constructorTy = arena->addType(BlockedType{});
+                        }
                     }
+                    break;
+                    case AstClassAccess::Private:
+                        privateStaticProps[method.functionName.value] = propertyType;
+                        privateStaticPropLocations[method.functionName.value] = method.nameLocation;
+                        break;
+                    }                    
                 }
             },
             member
@@ -1314,20 +1342,27 @@ ClassDeclRecord ConstraintGenerator::prototypeClass(const ScopePtr& scope, AstSt
 
     // If the class does not define an explicit constructor, then we know the type of the default constructor at this point.
     // We handle the explicit constructor in ConstraintGenerator::visit(AstStatClass)
+    // We give the class a default constructor even if there are private props, the type checker will report this later anyway
     if (!hasExplicitConstructor)
     {
         TypeId ctorArgTy = arena->addType(TableType{defaultConstructorProps, std::nullopt, TypeLevel{}, scope.get(), TableState::Sealed});
         constructorTy = arena->addType(FunctionType{arena->addTypePack({classObjectTy, ctorArgTy}), arena->addTypePack({classInstanceTy})});
     }
 
-    LUAU_ASSERT(constructorTy);
-    TypeId classMetatable =
-        arena->addType(TableType{{{"__call", Property::readonly(constructorTy)}}, std::nullopt, TypeLevel{}, scope.get(), TableState::Sealed});
+    ExternType* instanceType = getMutable<ExternType>(classInstanceTy);
+    instanceType->privateProps = std::move(privateProps);
+    instanceType->privatePropLocations = std::move(privatePropLocations);
+
+    TypeId classMetatable = arena->addType(
+        TableType{TableType::Props{{"__call", Property::readonly(constructorTy)}}, std::nullopt, TypeLevel{}, scope.get(), TableState::Sealed}
+    );
 
     {
         ExternType* classObject = getMutable<ExternType>(classObjectTy);
         LUAU_ASSERT(classObject);
         classObject->props = std::move(staticProps);
+        classObject->privateProps = std::move(privateStaticProps);
+        classObject->privatePropLocations = std::move(privateStaticPropLocations);
         classObject->parent = builtinTypes->classType;
         classObject->metatable = classMetatable;
         classObject->isOpen = classDecl->open;
@@ -1336,6 +1371,8 @@ ClassDeclRecord ConstraintGenerator::prototypeClass(const ScopePtr& scope, AstSt
     // Setup a bidirectional relationship between classes and objects
     getMutable<ExternType>(classObjectTy)->relation.emplace(Obj{classInstanceTy});
     getMutable<ExternType>(classInstanceTy)->relation.emplace(Klass{classObjectTy});
+
+    module->astClassInstanceTypes[classDecl] = classInstanceTy;
 
     if (classDecl->declModifier == AstStatClass::DeclModifier::Export)
         scope->exportedTypeBindings[className] = TypeFun{{}, {}, classInstanceTy, classDecl->location};
@@ -1802,7 +1839,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatWhile* whil
             builtinTypes->typeFunctions->refineFunc, {baseType, builtinTypes->truthyType}, {}, whileScope, while_->conditionLocal->location
         );
 
-        whileScope->bindings[while_->conditionLocal] = Binding{boundType, while_->conditionLocal->location};
+        whileScope->bindings[while_->conditionLocal] = Binding{baseType, while_->conditionLocal->location};
 
         DefId def = dfg->getDef(while_->conditionLocal);
         whileScope->lvalueTypes[def] = boundType;
@@ -2175,7 +2212,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatIf* ifState
                 builtinTypes->typeFunctions->refineFunc, {baseType, builtinTypes->truthyType}, {}, thenScope, ifStatement->conditionLocal->location
             );
 
-            thenScope->bindings[ifStatement->conditionLocal] = Binding{boundType, ifStatement->conditionLocal->location};
+            thenScope->bindings[ifStatement->conditionLocal] = Binding{baseType, ifStatement->conditionLocal->location};
 
             DefId def = dfg->getDef(ifStatement->conditionLocal);
             thenScope->lvalueTypes[def] = boundType;
@@ -2689,20 +2726,18 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatClass* stat
         }
         else if (AstExprGlobal* globalName = statClass->exprName->as<AstExprGlobal>())
         {
-            std::optional<TypeId> existingClassTy = follow(lookup(scope, globalName->location, def));
-
-            if (!existingClassTy)
-                ice->ice("prepopulateGlobalScope did not populate a global name", globalName->location);
-
-            if (const BlockedType* bt = get<BlockedType>(*existingClassTy); bt && uninitializedGlobals.contains(globalName->name))
+            if (std::optional<TypeId> existingClassTy = follow(lookup(scope, globalName->location, def)))
             {
-                LUAU_ASSERT(bt->getOwner() == nullptr);
-                uninitializedGlobals.erase(globalName->name);
-                emplaceType<BoundType>(asMutable(*existingClassTy), boundTy);
-            }
+                if (const BlockedType* bt = get<BlockedType>(*existingClassTy); bt && uninitializedGlobals.contains(globalName->name))
+                {
+                    LUAU_ASSERT(bt->getOwner() == nullptr);
+                    uninitializedGlobals.erase(globalName->name);
+                    emplaceType<BoundType>(asMutable(*existingClassTy), boundTy);
+                }
 
-            scope->bindings[globalName->name] = Binding{boundTy, globalName->location};
-            scope->lvalueTypes[def] = boundTy;
+                scope->bindings[globalName->name] = Binding{boundTy, globalName->location};
+                scope->lvalueTypes[def] = boundTy;
+            }
         }
     }
     else
@@ -3228,8 +3263,22 @@ InferencePack ConstraintGenerator::checkExprCall(
 
             auto c = addConstraint(scope, call->location, UnpackConstraint{std::move(unpackedTypes), *argTail});
             getMutable<BlockedType>(mt)->setOwner(c);
-            if (auto b = getMutable<BlockedType>(target); b && b->getOwner() == nullptr)
-                b->setOwner(c);
+
+            if (FFlag::LuauFillInUninitializedGlobals)
+            {
+                if (args.empty())
+                {
+                    if (auto b = getMutable<BlockedType>(target); b && b->getOwner() == nullptr)
+                        b->setOwner(c);
+                    else
+                        LUAU_ASSERT(!"Unexpected owned blocked type when arguments to setmetatable are empty");
+                }
+            }
+            else
+            {
+                if (auto b = getMutable<BlockedType>(target); b && b->getOwner() == nullptr)
+                    b->setOwner(c);
+            }
         }
 
         LUAU_ASSERT(target);
@@ -3241,36 +3290,18 @@ InferencePack ConstraintGenerator::checkExprCall(
 
         TypeId resultTy = nullptr;
 
-        if (FFlag::LuauSetmetatableOverrides)
+        if (isTableUnion(target))
         {
-            if (isTableUnion(target))
-            {
-                const UnionType* targetUnion = get<UnionType>(target);
-                UnionBuilder ub{arena, builtinTypes};
+            const UnionType* targetUnion = get<UnionType>(target);
+            UnionBuilder ub{arena, builtinTypes};
 
-                for (TypeId ty : targetUnion)
-                    ub.add(arena->addType(MetatableType{findSetmetatableTargetOf(ty), mt}));
+            for (TypeId ty : targetUnion)
+                ub.add(arena->addType(MetatableType{findSetmetatableTargetOf(ty), mt}));
 
-                resultTy = ub.build();
-            }
-            else
-                resultTy = arena->addType(MetatableType{findSetmetatableTargetOf(target), mt});
+            resultTy = ub.build();
         }
         else
-        {
-            if (isTableUnion(target))
-            {
-                const UnionType* targetUnion = get<UnionType>(target);
-                UnionBuilder ub{arena, builtinTypes};
-
-                for (TypeId ty : targetUnion)
-                    ub.add(arena->addType(MetatableType{ty, mt}));
-
-                resultTy = ub.build();
-            }
-            else
-                resultTy = arena->addType(MetatableType{target, mt});
-        }
+            resultTy = arena->addType(MetatableType{findSetmetatableTargetOf(target), mt});
 
         module->astTypes[call] = resultTy;
 
@@ -3584,43 +3615,62 @@ Inference ConstraintGenerator::checkIndexName(
     const RefinementKey* key,
     AstExpr* indexee,
     const std::string& index,
-    Location indexLocation
+    Location indexLocation,
+    bool privateFieldAccess
 )
 {
     TypeId obj = check(scope, indexee).ty;
     TypeId result = nullptr;
 
-    // We optimize away the HasProp constraint in simple cases so that we can
-    // reason about updates to unsealed tables more accurately.
-
-    const TableType* tt = getTableType(obj);
-
-    // This is a little bit iffy but I *believe* it is okay because, if the
-    // local's domain is going to be extended at all, it will be someplace after
-    // the current lexical position within the script.
-    if (!tt)
+    if (!FFlag::DebugLuauUserDefinedClasses || !privateFieldAccess)
     {
-        if (TypeIds* localDomain = localTypes.find(obj); localDomain && 1 == localDomain->size())
-            tt = getTableType(*localDomain->begin());
+        // We optimize away the HasProp constraint in simple cases so that we can
+        // reason about updates to unsealed tables more accurately.
+
+        const TableType* tt = getTableType(obj);
+
+        // This is a little bit iffy but I *believe* it is okay because, if the
+        // local's domain is going to be extended at all, it will be someplace after
+        // the current lexical position within the script.
+        if (!tt)
+        {
+            if (TypeIds* localDomain = localTypes.find(obj); localDomain && 1 == localDomain->size())
+                tt = getTableType(*localDomain->begin());
+        }
+
+        if (tt)
+        {
+            auto it = tt->props.find(index);
+            if (it != tt->props.end() && it->second.readTy.has_value())
+                result = *it->second.readTy;
+        }
     }
 
-    if (tt)
+    if (FFlag::DebugLuauUserDefinedClasses && privateFieldAccess)
     {
-        auto it = tt->props.find(index);
-        if (it != tt->props.end() && it->second.readTy.has_value())
-            result = *it->second.readTy;
+        if (const TypeId* cachedPrivateHasPropResult = privatePropIndexPairsSeen.find({obj, index}))
+            result = *cachedPrivateHasPropResult;
     }
-
-    if (auto cachedHasPropResult = propIndexPairsSeen.find({obj, index}))
+    else if (auto cachedHasPropResult = propIndexPairsSeen.find({obj, index}))
         result = *cachedHasPropResult;
 
     if (!result)
     {
         result = arena->addType(BlockedType{});
 
-        auto c = addConstraint(scope, indexee->location, HasPropConstraint{result, obj, index, inConditional(typeContext)});
+        auto c = addConstraint(
+            scope,
+            indexee->location,
+            HasPropConstraint{
+                result, obj, index, inConditional(typeContext), /* suppressSimplification */ false, /* privateField */ privateFieldAccess
+            }
+        );
         getMutable<BlockedType>(result)->setOwner(c);
-        propIndexPairsSeen[{obj, index}] = result;
+
+        if (FFlag::DebugLuauUserDefinedClasses && privateFieldAccess)
+            privatePropIndexPairsSeen[{obj, index}] = result;
+        else
+            propIndexPairsSeen[{obj, index}] = result;
     }
 
     if (key)
@@ -3654,19 +3704,34 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexName* in
                 return Inference{*it->second.readTy};
         }
 
-        if (auto cachedHasPropResult = propIndexPairsSeen.find({obj, index}))
+        if (FFlag::DebugLuauUserDefinedClasses && indexName->privateAccess)
+        {
+            if (const TypeId* cachedPrivateHasPropResult = privatePropIndexPairsSeen.find({obj, index}))
+                return Inference{*cachedPrivateHasPropResult};
+        }
+        else if (auto cachedHasPropResult = propIndexPairsSeen.find({obj, index}))
             return Inference{*cachedHasPropResult};
 
         TypeId result = arena->addType(BlockedType{});
-        auto c = addConstraint(scope, indexee->location, HasPropConstraint{result, obj, index, inConditional(typeContext)});
+        auto c = addConstraint(
+            scope,
+            indexee->location,
+            HasPropConstraint{
+                result, obj, index, inConditional(typeContext), /* suppressSimplification */ false, /* privateField */ indexName->privateAccess
+            }
+        );
         getMutable<BlockedType>(result)->setOwner(c);
-        propIndexPairsSeen[{obj, index}] = result;
+
+        if (FFlag::DebugLuauUserDefinedClasses && indexName->privateAccess)
+            privatePropIndexPairsSeen[{obj, index}] = result;
+        else
+            propIndexPairsSeen[{obj, index}] = result;
 
         return Inference{result};
     }
 
     const RefinementKey* key = dfg->getRefinementKey(indexName);
-    return checkIndexName(scope, key, indexName->expr, indexName->index.value, indexName->indexLocation);
+    return checkIndexName(scope, key, indexName->expr, indexName->index.value, indexName->indexLocation, indexName->privateAccess);
 }
 
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexExpr* indexExpr)
@@ -3892,7 +3957,7 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIfElse* ifEls
             builtinTypes->typeFunctions->refineFunc, {baseType, builtinTypes->truthyType}, {}, thenScope, ifElse->conditionLocal->location
         );
 
-        thenScope->bindings[ifElse->conditionLocal] = Binding{boundType, ifElse->conditionLocal->location};
+        thenScope->bindings[ifElse->conditionLocal] = Binding{baseType, ifElse->conditionLocal->location};
 
         DefId def = dfg->getDef(ifElse->conditionLocal);
         thenScope->lvalueTypes[def] = boundType;
@@ -4231,8 +4296,9 @@ void ConstraintGenerator::visitLValue(const ScopePtr& scope, AstExprIndexName* e
 
     bool incremented = recordPropertyAssignment(lhsTy);
 
-    auto apc =
-        addConstraint(scope, expr->location, AssignPropConstraint{lhsTy, expr->index.value, rhsType, expr->indexLocation, propTy, incremented});
+    auto apc = addConstraint(
+        scope, expr->location, AssignPropConstraint{lhsTy, expr->index.value, rhsType, expr->indexLocation, propTy, incremented, expr->privateAccess}
+    );
     getMutable<BlockedType>(propTy)->setOwner(apc);
 }
 
@@ -4723,125 +4789,63 @@ TypeId ConstraintGenerator::resolveReferenceType(
         alias = scope->lookupType(ref->name.value);
     }
 
-    if (FFlag::LuauUnconditionallyVisitTypeAliasParams)
+    std::vector<TypeId> parameters;
+    std::vector<TypePackId> packParameters;
+
+    for (const AstTypeOrPack& p : ref->parameters)
     {
-        std::vector<TypeId> parameters;
-        std::vector<TypePackId> packParameters;
-
-        for (const AstTypeOrPack& p : ref->parameters)
+        // We do not enforce the ordering of typeArguments vs. type packs here;
+        // that is done in the parser.
+        if (p.type)
         {
-            // We do not enforce the ordering of typeArguments vs. type packs here;
-            // that is done in the parser.
-            if (p.type)
-            {
-                parameters.push_back(resolveType_(scope, p.type, /* inTypeArguments */ true));
-            }
-            else if (p.typePack)
-            {
-                TypePackId tp = resolveTypePack_(scope, p.typePack, /*inTypeArguments*/ true);
+            parameters.push_back(resolveType_(scope, p.type, /* inTypeArguments */ true));
+        }
+        else if (p.typePack)
+        {
+            TypePackId tp = resolveTypePack_(scope, p.typePack, /*inTypeArguments*/ true);
 
-                // If we need more regular typeArguments, we can use single
-                // element type packs to fill those in. Alias might be `nullopt`
-                // here, if we're referring to an unknown type alias, so check
-                // that first.
-                if (alias && parameters.size() < alias->typeParams.size() && size(tp) == 1 && finite(tp) && first(tp))
-                    parameters.push_back(*first(tp));
-                else
-                    packParameters.push_back(tp);
-            }
+            // If we need more regular typeArguments, we can use single
+            // element type packs to fill those in. Alias might be `nullopt`
+            // here, if we're referring to an unknown type alias, so check
+            // that first.
+            if (alias && parameters.size() < alias->typeParams.size() && size(tp) == 1 && finite(tp) && first(tp))
+                parameters.push_back(*first(tp));
             else
-            {
-                // This indicates a parser bug: one of these two pointers
-                // should be set.
-                LUAU_ASSERT(false);
-            }
-        }
-
-        if (!alias)
-        {
-            // We failed to look up the alias at all. The type checker will
-            // report the lookup failure when it visits the type later.
-            module->astTypeReferenceLookupFailures.insert(ty);
-            result = builtinTypes->errorType;
-            if (replaceErrorWithFresh)
-                result = freshType(scope, Polarity::Mixed);
-        }
-        else if (alias->typeParams.empty() && alias->typePackParams.empty() && !ref->hasParameterList)
-        {
-            // We have an alias, but there are no arguments, nor does this
-            // alias require any.
-            result = alias->type;
+                packParameters.push_back(tp);
         }
         else
         {
-            // We have an alias, but we need to resolve the arguments.
-            result = arena->addType(PendingExpansionType{ref->prefix, ref->name, std::move(parameters), std::move(packParameters)});
-
-            // If we're not in a type argument context, we need to create a constraint that expands this.
-            // The dispatching of the above constraint will queue up additional constraints for nested
-            // type function applications.
-            if (!inTypeArguments)
-                addConstraint(scope, ty->location, TypeAliasExpansionConstraint{/* target */ result});
+            // This indicates a parser bug: one of these two pointers
+            // should be set.
+            LUAU_ASSERT(false);
         }
+    }
+
+    if (!alias)
+    {
+        // We failed to look up the alias at all. The type checker will
+        // report the lookup failure when it visits the type later.
+        module->astTypeReferenceLookupFailures.insert(ty);
+        result = builtinTypes->errorType;
+        if (replaceErrorWithFresh)
+            result = freshType(scope, Polarity::Mixed);
+    }
+    else if (alias->typeParams.empty() && alias->typePackParams.empty() && !ref->hasParameterList)
+    {
+        // We have an alias, but there are no arguments, nor does this
+        // alias require any.
+        result = alias->type;
     }
     else
     {
+        // We have an alias, but we need to resolve the arguments.
+        result = arena->addType(PendingExpansionType{ref->prefix, ref->name, std::move(parameters), std::move(packParameters)});
 
-        if (alias.has_value())
-        {
-            // If the alias is not generic, we don't need to set up a blocked type and an instantiation constraint
-            if (alias.has_value() && alias->typeParams.empty() && alias->typePackParams.empty() && !ref->hasParameterList)
-            {
-                result = alias->type;
-            }
-            else
-            {
-                std::vector<TypeId> parameters;
-                std::vector<TypePackId> packParameters;
-
-                for (const AstTypeOrPack& p : ref->parameters)
-                {
-                    // We do not enforce the ordering of typeArguments vs. type packs here;
-                    // that is done in the parser.
-                    if (p.type)
-                    {
-                        parameters.push_back(resolveType_(scope, p.type, /* inTypeArguments */ true));
-                    }
-                    else if (p.typePack)
-                    {
-                        TypePackId tp = resolveTypePack_(scope, p.typePack, /*inTypeArguments*/ true);
-
-                        // If we need more regular typeArguments, we can use single element type packs to fill those in
-                        if (parameters.size() < alias->typeParams.size() && size(tp) == 1 && finite(tp) && first(tp))
-                            parameters.push_back(*first(tp));
-                        else
-                            packParameters.push_back(tp);
-                    }
-                    else
-                    {
-                        // This indicates a parser bug: one of these two pointers
-                        // should be set.
-                        LUAU_ASSERT(false);
-                    }
-                }
-
-                result = arena->addType(PendingExpansionType{ref->prefix, ref->name, std::move(parameters), std::move(packParameters)});
-
-                // If we're not in a type argument context, we need to create a constraint that expands this.
-                // The dispatching of the above constraint will queue up additional constraints for nested
-                // type function applications.
-                if (!inTypeArguments)
-                    addConstraint(scope, ty->location, TypeAliasExpansionConstraint{/* target */ result});
-            }
-        }
-        else
-        {
-            // The type checker will report the lookup failure when it visits the type later.
-            module->astTypeReferenceLookupFailures.insert(ty);
-            result = builtinTypes->errorType;
-            if (replaceErrorWithFresh)
-                result = freshType(scope, Polarity::Mixed);
-        }
+        // If we're not in a type argument context, we need to create a constraint that expands this.
+        // The dispatching of the above constraint will queue up additional constraints for nested
+        // type function applications.
+        if (!inTypeArguments)
+            addConstraint(scope, ty->location, TypeAliasExpansionConstraint{/* target */ result});
     }
 
     if (is<TypeFunctionInstanceType>(follow(result)))

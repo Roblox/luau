@@ -566,6 +566,33 @@ do
     local s, r = pcall(wrapped)
     assert(not s)
     assert(r == "cannot run finalizers from a wrapped coroutine")
+
+    -- closing will not find finalizers after that error
+    local s = coroutine.close(co)
+    assert(s)
+end
+
+-- coroutine.finally (wrapped coroutine cannot run finalizers on error)
+do
+    local co
+    local wrapped = coroutine.wrap(function()
+        co = coroutine.running()
+        coroutine.yield()
+        error("wrap error")
+    end)
+
+    wrapped()
+
+    coroutine.finally(co, function() assert(false) end)
+
+    local s, r = pcall(wrapped)
+    assert(not s)
+    assert(r == "cannot run finalizers from a wrapped coroutine")
+
+    -- closing will not find finalizers after that error
+    local s, r = coroutine.close(co)
+    assert(not s)
+    assert(string.find(r, "wrap error"))
 end
 
 -- coroutine.finally (cannot register on completed coroutine during dispatch)

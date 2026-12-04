@@ -1549,4 +1549,32 @@ end
     )"));
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "underscore_prop_of_extern_type_inside_method_is_not_a_class")
+{
+    loadDefinition(R"(
+        declare extern type Widget with
+            _Tag: number
+        end
+    )");
+
+    CheckResult result = check(R"(
+        class Inspector
+            function tag(self, w: Widget)
+                w._Tag = 5
+                return w._Tag
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+
+    for (const TypeError& err : result.errors)
+    {
+        auto ipa = get<IllegalPrivateAccess>(err);
+        REQUIRE(ipa);
+        CHECK_EQ("_Tag", ipa->propName);
+        CHECK(ipa->reasoning == IllegalPrivateAccess::Reasoning::NotAClass);
+    }
+}
+
 TEST_SUITE_END();

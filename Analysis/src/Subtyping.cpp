@@ -23,12 +23,12 @@ LUAU_DYNAMIC_FASTINTVARIABLE(LuauSubtypingRecursionLimit, 100)
 LUAU_FASTFLAGVARIABLE(DebugLuauSubtypingCheckPathValidity)
 LUAU_FASTINTVARIABLE(LuauSubtypingReasoningLimit, 100)
 LUAU_FASTINTVARIABLE(LuauSubtypingIterationLimit, 20000)
-LUAU_FASTFLAGVARIABLE(LuauImproveUniqueTableWidthSubtyping)
 LUAU_FASTFLAG(LuauRefactorStringSemanticSubtyping)
 LUAU_FASTFLAGVARIABLE(LuauSubtypingSkipUnreadReasoning)
 LUAU_FASTFLAGVARIABLE(LuauOnlyCheckWidthSubtypingForReadOnlyProperty)
 LUAU_FASTFLAGVARIABLE(LuauOneBitAssumedConstraintTracking)
 LUAU_FASTFLAGVARIABLE(LuauErrorSuppressionForIndexers)
+LUAU_FASTFLAG(LuauErrorSuppressionIncludedInGenerics)
 
 
 namespace Luau
@@ -717,6 +717,19 @@ SubtypingResult Subtyping::isSubtype(
     return result;
 }
 
+static bool hasMappedGenericBounds(const SubtypingEnvironment& env, TypeId subTy, TypeId superTy)
+{
+    const auto hasBounds = [&](TypeId ty)
+    {
+        if (!is<GenericType>(ty))
+            return false;
+
+        const std::vector<SubtypingEnvironment::GenericBounds>* bounds = env.mappedGenerics.find(ty);
+        return bounds && !bounds->empty();
+    };
+    return hasBounds(subTy) || hasBounds(superTy);
+}
+
 SubtypingResult Subtyping::cache(SubtypingEnvironment& env, SubtypingResult result, TypeId subTy, TypeId superTy)
 {
     const std::pair<TypeId, TypeId> p{subTy, superTy};
@@ -798,7 +811,13 @@ SubtypingResult Subtyping::isCovariantWith(SubtypingEnvironment& env, TypeId sub
 
     SubtypingResult result;
 
-    if (get2<FreeType, FreeType>(subTy, superTy))
+    if (FFlag::LuauErrorSuppressionIncludedInGenerics && (is<NeverType>(subTy) || is<UnknownType>(superTy)))
+    {
+        bool errorSuppressing = is<ErrorType>(subTy);
+        result.isSubtype = !errorSuppressing;
+        result.isErrorSuppressing = errorSuppressing;
+    }
+    else if (get2<FreeType, FreeType>(subTy, superTy))
     {
         // Any two free types are potentially subtypes of one another because
         // both of them could be narrowed to never.
@@ -875,6 +894,11 @@ SubtypingResult Subtyping::isCovariantWith(SubtypingEnvironment& env, TypeId sub
         return isCovariantWith(env, builtinTypes->neverType, superTy, scope);
     else if (auto superGeneric = get<GenericType>(superTy); superGeneric && subsumes(superGeneric->scope, scope))
         return isCovariantWith(env, subTy, builtinTypes->unknownType, scope);
+    else if (FFlag::LuauErrorSuppressionIncludedInGenerics && hasMappedGenericBounds(env, subTy, superTy))
+    {
+        result.isSubtype = bindGeneric(env, subTy, superTy);
+        result.isCacheable = false;
+    }
     else if (get<AnyType>(superTy))
         result = {true};
 
@@ -890,7 +914,7 @@ SubtypingResult Subtyping::isCovariantWith(SubtypingEnvironment& env, TypeId sub
             isCovariantWith(env, builtinTypes->unknownType, superTy, scope).andAlso(isCovariantWith(env, builtinTypes->errorType, superTy, scope));
         result.isErrorSuppressing = true;
     }
-    else if (get<UnknownType>(superTy) && !get<UnionType>(subTy) && !get<IntersectionType>(subTy))
+    else if (!FFlag::LuauErrorSuppressionIncludedInGenerics && get<UnknownType>(superTy) && !get<UnionType>(subTy) && !get<IntersectionType>(subTy))
     {
         LUAU_ASSERT(!get<AnyType>(subTy));          // TODO: replace with ice.
         LUAU_ASSERT(!get<UnionType>(subTy));        // TODO: replace with ice.
@@ -900,7 +924,7 @@ SubtypingResult Subtyping::isCovariantWith(SubtypingEnvironment& env, TypeId sub
         result.isSubtype = !errorSuppressing;
         result.isErrorSuppressing = errorSuppressing;
     }
-    else if (get<NeverType>(subTy))
+    else if (!FFlag::LuauErrorSuppressionIncludedInGenerics && get<NeverType>(subTy))
         result = {true};
     else if (get<ErrorType>(superTy))
         result = {false};
@@ -2180,14 +2204,7 @@ SubtypingResult Subtyping::isCovariantWith(
             }
             else
             {
-                if (FFlag::LuauImproveUniqueTableWidthSubtyping)
-                {
-                    result = isCovariantWith(env, Property::readonly(builtinTypes->nilType), superProp, name, scope);
-                }
-                else
-                {
-                    result = isCovariantWith(env, Property::readonly(builtinTypes->nilType), superProp, name, scope);
-                }
+                result = isCovariantWith(env, Property::readonly(builtinTypes->nilType), superProp, name, scope);
             }
 
             // We must ignore the actual reasoning from here because the subtype doesn't have a property to traverse into later.

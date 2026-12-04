@@ -131,8 +131,6 @@ private:
     TypeId lookupExpectedType(AstExpr* expr) const;
     TypePackId lookupExpectedPack(AstExpr* expr, TypeArena& arena) const;
     TypePackId reconstructPack(AstArray<AstExpr*> exprs, TypeArena& arena);
-    // Clip with LuauDontUseInnermostScope
-    Scope* findInnermostScope_DEPRECATED(Location location) const;
     void visit(AstStat* stat);
     void visit(AstStatIf* ifStatement);
     void visit(AstStatWhile* whileStatement);
@@ -177,7 +175,15 @@ private:
     void visit(AstExprCall* call);
     std::optional<TypeId> tryStripUnionFromNil(TypeId ty) const;
     TypeId stripFromNilAndReport(TypeId ty, const Location& location);
-    void visitExprName(AstExpr* expr, Location location, const std::string& propName, ValueContext context, TypeId astIndexExprTy);
+    void checkPrivateFieldAccess(TypeId exprType, Location location, const std::string& propName, ValueContext context);
+    void visitExprName(
+        AstExpr* expr,
+        Location location,
+        const std::string& propName,
+        ValueContext context,
+        TypeId astIndexExprTy,
+        bool privateFieldAccess = false
+    );
     void visit(AstExprIndexName* indexName, ValueContext context);
     void indexExprMetatableHelper(AstExprIndexExpr* indexExpr, const MetatableType* metaTable, TypeId exprType, TypeId indexType);
     void visit(AstExprIndexExpr* indexExpr, ValueContext context);
@@ -300,6 +306,8 @@ private:
         bool visit(AstExprTypeAssertion* expr) override;
         bool visit(AstExprCall* call) override;
     };
+
+    DenseHashSet<const ExternType*> classStack;
 };
 
 } // namespace Luau

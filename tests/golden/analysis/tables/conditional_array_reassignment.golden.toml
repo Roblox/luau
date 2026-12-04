@@ -1,0 +1,23 @@
+[flags-on]
+strict = '''
+./analysis/tables/conditional_array_reassignment.luau(7,18): TypeError: Expected this to be 'string & string', but got 'number'; 
+`number` is not a subtype of `string`
+./analysis/tables/conditional_array_reassignment.luau(8,18): TypeError: Expected this to be 'string & string', but got 'boolean'; 
+`boolean` is not a subtype of `string`
+./analysis/tables/conditional_array_reassignment.luau(9,18): TypeError: Expected this to be 'string & string', but got '{{string}}'; 
+`{{string}}` is not a subtype of `string`
+./analysis/tables/conditional_array_reassignment.luau(10,16): TypeError: Expected this to be 'string', but got 'number'
+./analysis/tables/conditional_array_reassignment.luau(10,18): TypeError: Expected this to be 'string', but got 'number'
+./analysis/tables/conditional_array_reassignment.luau(10,20): TypeError: Expected this to be 'string', but got 'number'
+'''
+nonstrict = ""
+runtime = ""
+
+[flags-off]
+strict = '''
+./analysis/tables/conditional_array_reassignment.luau(10,16): TypeError: Expected this to be 'string', but got 'number'
+./analysis/tables/conditional_array_reassignment.luau(10,18): TypeError: Expected this to be 'string', but got 'number'
+./analysis/tables/conditional_array_reassignment.luau(10,20): TypeError: Expected this to be 'string', but got 'number'
+'''
+nonstrict = ""
+runtime = ""

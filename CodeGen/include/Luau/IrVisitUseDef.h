@@ -5,6 +5,7 @@
 #include "Luau/IrData.h"
 
 LUAU_FASTFLAG(LuauCodegenX64ConflictCheck)
+LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
 
 namespace Luau
 {
@@ -12,7 +13,7 @@ namespace CodeGen
 {
 
 template<typename T>
-static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
+void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
 {
     // For correct analysis, all instruction uses must be handled before handling the definitions
     switch (inst.cmd)
@@ -282,6 +283,30 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         }
         break;
 
+    case IrCmd::FALLBACK_NEWCLASS:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        visitor.maybeUse(OP_C(inst));
+
+        visitor.def(OP_B(inst));
+        break;
+
+    case IrCmd::FALLBACK_NEWCLASSMEMBER:
+    case IrCmd::FALLBACK_SETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        visitor.use(OP_B(inst));
+        visitor.use(OP_C(inst));
+        break;
+
+    case IrCmd::FALLBACK_GETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        visitor.use(OP_C(inst));
+
+        if (unsigned flags = function.uintOp(OP_D(inst)); (flags & 0x1u) != 0)
+            visitor.defRange(vmRegOp(OP_B(inst)), 2);
+        else
+            visitor.def(OP_B(inst));
+        break;
+
     default:
         // All instructions which reference registers have to be handled explicitly
         for (auto& op : inst.ops)
@@ -291,7 +316,7 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
 }
 
 template<typename T>
-static void visitVmRegDefsUses(T& visitor, IrFunction& function, const IrBlock& block)
+void visitVmRegDefsUses(T& visitor, IrFunction& function, const IrBlock& block)
 {
     for (uint32_t instIdx = block.start; instIdx <= block.finish; instIdx++)
     {
