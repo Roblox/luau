@@ -43,6 +43,7 @@ LUAU_FASTFLAG(LuauDoesCallErrorUnwrapsGroups)
 LUAU_FASTFLAG(LuauOneBitAssumedConstraintTracking)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalAnalysis)
 LUAU_FASTFLAGVARIABLE(LuauTypeCheckGeneralizedIterationSoundness)
+LUAU_FASTFLAG(LuauUnifyFreeIntersectNegation)
 LUAU_FASTFLAGVARIABLE(LuauTypeCheckUseNotIterable)
 
 namespace Luau
@@ -286,6 +287,9 @@ void check(
 )
 {
     LUAU_TIMETRACE_SCOPE("check", "Typechecking");
+
+    if (FFlag::LuauUnifyFreeIntersectNegation)
+        bindSimplifiedNegatedIntersections(builtinTypes, NotNull{module->internalTypes.get()}, module->astTypes);
 
     TypeChecker2 typeChecker{builtinTypes, typeFunctionRuntime, unifierState, limits, logger, &sourceModule, module};
 

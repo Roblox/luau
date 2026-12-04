@@ -16,6 +16,7 @@ LUAU_FASTFLAG(DebugLuauCFG)
 LUAU_FASTFLAG(LuauDoesCallErrorUnwrapsGroups)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalSyntax)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalAnalysis)
+LUAU_FASTFLAG(LuauUnifyFreeIntersectNegation)
 
 using namespace Luau;
 
@@ -959,7 +960,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "nonoptional_type_can_narrow_to_nil_if_sense_
     if (!FFlag::DebugLuauForceOldSolver)
     {
         CHECK("nil & string" == toString(requireTypeAtPosition({4, 24})));  // type(v) == "nil"
-        CHECK("string & ~nil" == toString(requireTypeAtPosition({6, 24}))); // type(v) ~= "nil"
+        if (FFlag::LuauUnifyFreeIntersectNegation)
+            CHECK("string" == toString(requireTypeAtPosition({6, 24})));
+        else
+            CHECK("string & ~nil" == toString(requireTypeAtPosition({6, 24}))); // type(v) ~= "nil"
     }
     else
     {

@@ -2047,5 +2047,113 @@ SimplifyResult simplifyWithUnionOfNegation(NotNull<BuiltinTypes> builtinTypes, N
     return SimplifyResult{res, std::move(s.blockedTypes)};
 }
 
+std::optional<TypeId> simplifyNegatedIntersection(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena, TypeId ty)
+{
+    const IntersectionType* intersection = get<IntersectionType>(follow(ty));
+    if (!intersection)
+        return std::nullopt;
+
+    std::vector<TypeId> negations;
+    std::vector<TypeId> positives;
+
+    for (TypeId part : intersection)
+    {
+        part = follow(part);
+
+        if (get<NegationType>(part))
+            negations.push_back(part);
+        else if (
+            get<FreeType>(part) || get<GenericType>(part) || get<BlockedType>(part) || get<PendingExpansionType>(part) ||
+            get<TypeFunctionInstanceType>(part)
+        )
+            return std::nullopt;
+        else
+            positives.push_back(part);
+    }
+
+    if (negations.empty() || positives.empty())
+        return std::nullopt;
+
+    TypeId result = nullptr;
+
+    for (TypeId positive : positives)
+    {
+        for (TypeId negation : negations)
+            positive = follow(simplifyIntersection(builtinTypes, arena, positive, negation).result);
+
+        result = result ? follow(simplifyIntersection(builtinTypes, arena, result, positive).result) : positive;
+    }
+
+    if (get<IntersectionType>(result))
+        return std::nullopt;
+
+    return result;
+}
+
+static bool isScalar(TypeId ty)
+{
+    return get<PrimitiveType>(ty) || get<SingletonType>(ty);
+}
+
+static bool isBuiltFromExistingScalars(TypeId simplified, const IntersectionType* intersection)
+{
+    DenseHashSet<TypeId> members;
+
+    for (TypeId part : intersection)
+    {
+        part = follow(part);
+
+        if (const UnionType* unionPart = get<UnionType>(part))
+        {
+            for (TypeId option : unionPart)
+                members.insert(follow(option));
+        }
+        else
+        {
+            members.insert(part);
+        }
+    }
+
+    if (const UnionType* unionResult = get<UnionType>(simplified))
+    {
+        for (TypeId option : unionResult)
+        {
+            option = follow(option);
+
+            if (!isScalar(option) || !members.contains(option))
+                return false;
+        }
+
+        return true;
+    }
+
+    return isScalar(simplified) && members.contains(simplified);
+}
+
+void bindSimplifiedNegatedIntersections(
+    NotNull<BuiltinTypes> builtinTypes,
+    NotNull<TypeArena> arena,
+    const DenseHashMap<const AstExpr*, TypeId>& types
+)
+{
+    for (const auto& [_, ty] : types)
+    {
+        TypeId target = follow(ty);
+
+        if (target->persistent || !target->owningArena || target->owningArena->types.isFrozen())
+            continue;
+
+        const IntersectionType* intersection = get<IntersectionType>(target);
+        if (!intersection)
+            continue;
+
+        std::optional<TypeId> simplified = simplifyNegatedIntersection(builtinTypes, arena, target);
+        if (!simplified || *simplified == target || !isBuiltFromExistingScalars(follow(*simplified), intersection))
+            continue;
+
+        emplaceType<BoundType>(asMutable(target), *simplified);
+    }
+}
+
 
 } // namespace Luau

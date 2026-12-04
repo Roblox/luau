@@ -13,6 +13,7 @@
 using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
+LUAU_FASTFLAG(LuauUnifyFreeIntersectNegation)
 
 struct Unifier2Fixture
 {
@@ -136,14 +137,17 @@ TEST_CASE_FIXTURE(Unifier2Fixture, "unify_free_type_intersection_in_ub_from_unio
 {
     // TODO CLI-168953: `never` is incorrect here.
     // 'a
-    TypeId freeTy = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType});
+    TypeId freeTy = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType, Polarity::Negative});
     // 'a & ~(false?)
     TypeId subTy = arena.addType(IntersectionType{{freeTy, builtinTypes.truthyType}});
     // number?
     TypeId superTy = arena.addType(UnionType{{builtinTypes.numberType, builtinTypes.nilType}});
     u2.unify(subTy, superTy);
 
-    CHECK("('a <: never)" == toString(freeTy));
+    if (FFlag::LuauUnifyFreeIntersectNegation)
+        CHECK("('a <: (false | number)?)" == toString(freeTy));
+    else
+        CHECK("('a <: never)" == toString(freeTy));
 }
 
 TEST_CASE_FIXTURE(Unifier2Fixture, "unify_free_type_lb_from_intersection")
@@ -178,9 +182,9 @@ TEST_CASE_FIXTURE(Unifier2Fixture, "unify_free_type_result_of_or_expr")
     // Except TODO CLI-168953: `string` is overly constraining here.
 
     // 'X
-    TypeId freeTyX = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType});
+    TypeId freeTyX = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType, Polarity::Negative});
     // 'Y
-    TypeId freeTyY = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType});
+    TypeId freeTyY = arena.addType(FreeType{&scope, builtinTypes.neverType, builtinTypes.unknownType, Polarity::Negative});
 
     // 'X & ~(false?)
     TypeId orLhs = arena.addType(IntersectionType{{freeTyX, builtinTypes.truthyType}});
@@ -188,7 +192,10 @@ TEST_CASE_FIXTURE(Unifier2Fixture, "unify_free_type_result_of_or_expr")
     // ('X & ~(false)?) | 'Y <: string
     TypeId subTy = arena.addType(UnionType{{orLhs, freeTyY}});
     u2.unify(subTy, builtinTypes.stringType);
-    CHECK("('a <: string)" == toString(freeTyX));
+    if (FFlag::LuauUnifyFreeIntersectNegation)
+        CHECK("('a <: (false | string)?)" == toString(freeTyX));
+    else
+        CHECK("('a <: string)" == toString(freeTyX));
     CHECK("('b <: string)" == toString(freeTyY));
 }
 

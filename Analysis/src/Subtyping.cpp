@@ -8,6 +8,7 @@
 #include "Luau/RecursionCounter.h"
 #include "Luau/Scope.h"
 #include "Luau/ScopedSeenSet.h"
+#include "Luau/Simplify.h"
 #include "Luau/Substitution.h"
 #include "Luau/TxnLog.h"
 #include "Luau/Type.h"
@@ -29,6 +30,7 @@ LUAU_FASTFLAGVARIABLE(LuauSubtypingSkipUnreadReasoning)
 LUAU_FASTFLAGVARIABLE(LuauOnlyCheckWidthSubtypingForReadOnlyProperty)
 LUAU_FASTFLAGVARIABLE(LuauOneBitAssumedConstraintTracking)
 LUAU_FASTFLAGVARIABLE(LuauErrorSuppressionForIndexers)
+LUAU_FASTFLAG(LuauUnifyFreeIntersectNegation)
 
 
 namespace Luau
@@ -3031,6 +3033,16 @@ SubtypingResult Subtyping::trySemanticSubtyping(
     {
         semantic.reasoning.clear();
         return semantic;
+    }
+
+    if (FFlag::LuauUnifyFreeIntersectNegation)
+    {
+        if (std::optional<TypeId> simplified = simplifyNegatedIntersection(builtinTypes, arena, subTy); simplified && *simplified != subTy)
+        {
+            SubtypingResult simplifiedResult = isCovariantWith(env, *simplified, superTy, scope);
+            if (simplifiedResult.isSubtype)
+                return simplifiedResult;
+        }
     }
 
     return original;

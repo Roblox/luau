@@ -49,6 +49,7 @@ LUAU_FLAGVERSION(LuauTraverseScopeToFunction, 2)
 LUAU_FASTFLAGVARIABLE(LuauEqualityConstraintBinds)
 LUAU_FASTFLAGVARIABLE(LuauNonreentrantLookupTableProp)
 LUAU_FASTFLAG(LuauOneBitAssumedConstraintTracking)
+LUAU_FASTFLAG(LuauUnifyFreeIntersectNegation)
 
 namespace Luau
 {
@@ -3421,6 +3422,22 @@ TablePropLookupResult ConstraintSolver::lookupTableProp_DEPRECATED(
             if (res.propType)
                 return res;
         }
+        else if (FFlag::LuauUnifyFreeIntersectNegation && get<UnionType>(upperBound))
+        {
+            TypeId truthyUpperBound = follow(simplifyIntersection(constraint->scope, constraint->location, upperBound, builtinTypes->truthyType));
+
+            if (get<TableType>(truthyUpperBound) || get<PrimitiveType>(truthyUpperBound))
+            {
+                TablePropLookupResult res =
+                    lookupTableProp_DEPRECATED(constraint, truthyUpperBound, propName, context, inConditional, suppressSimplification, seen);
+
+                if (res.propType)
+                {
+                    unify(constraint, subjectType, truthyUpperBound);
+                    return res;
+                }
+            }
+        }
 
         NotNull<Scope> scope{ft->scope};
 
@@ -3781,6 +3798,21 @@ std::optional<std::pair<TypeId, bool>> ConstraintSolver::lookupTablePropHelper(
                 if (auto res =
                         lookupTablePropHelper(constraint, upperBound, propName, context, blockedTypes, cache, inConditional, suppressSimplification))
                     return res;
+            }
+            else if (FFlag::LuauUnifyFreeIntersectNegation && get<UnionType>(upperBound))
+            {
+                TypeId truthyUpperBound = follow(simplifyIntersection(constraint->scope, constraint->location, upperBound, builtinTypes->truthyType));
+
+                if (get<TableType>(truthyUpperBound) || get<PrimitiveType>(truthyUpperBound))
+                {
+                    if (auto res = lookupTablePropHelper(
+                            constraint, truthyUpperBound, propName, context, blockedTypes, cache, inConditional, suppressSimplification
+                        ))
+                    {
+                        unify(constraint, subjectType, truthyUpperBound);
+                        return res;
+                    }
+                }
             }
 
             NotNull<Scope> scope{ft->scope};

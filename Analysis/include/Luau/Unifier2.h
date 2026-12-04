@@ -107,6 +107,7 @@ private:
     UnifyResult unify_(const IntersectionType* subIntersection, const IntersectionType* superIntersection);
     UnifyResult unify_(const IntersectionType* subIntersection, TypeId superTy);
     UnifyResult unify_(TypeId subTy, const IntersectionType* superIntersection);
+    std::optional<UnifyResult> unifyFreeIntersectNegation(const IntersectionType* subIntersection, TypeId superTy);
     UnifyResult unify_(TableType* subTable, const TableType* superTable);
     UnifyResult unify_(const MetatableType* subMetatable, const MetatableType* superMetatable);
 
