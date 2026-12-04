@@ -7,7 +7,6 @@
 #include "ltable.h"
 #include "lfunc.h"
 #include "lstring.h"
-#include "lvector.h"
 #include "lgc.h"
 #include "lmem.h"
 #include "ldebug.h"
@@ -286,6 +285,7 @@ static void luau_execute(lua_State* L)
     LUAU_ASSERT(!isblack(obj2gco(L))); // we don't use luaC_threadbarrier because active threads never turn black
 
 #if VM_HAS_NATIVE
+#if !(defined(_MSC_VER) && _MSC_VER < 1930)
     if ((L->ci->flags & LUA_CALLINFO_NATIVE) && !SingleStep)
     {
         Proto* p = L->ci->p;
@@ -294,6 +294,7 @@ static void luau_execute(lua_State* L)
         if (L->global->ecb.enter(L, p) == 0)
             return;
     }
+#endif
 
 reentry:
 #endif
@@ -3991,7 +3992,22 @@ void luau_execute(lua_State* L)
     if (L->singlestep)
         luau_execute<true>(L);
     else
+    {
+#if VM_HAS_NATIVE
+#if defined(_MSC_VER) && _MSC_VER < 1930
+        // Work-around for MSVC 2019 unwind data miscompilation
+        if (L->ci->flags & LUA_CALLINFO_NATIVE)
+        {
+            Proto* p = L->ci->p;
+            LUAU_ASSERT(p->execdata);
+
+            if (L->global->ecb.enter(L, p) == 0)
+                return;
+        }
+#endif
+#endif
         luau_execute<false>(L);
+    }
 }
 
 void luau_finishop(lua_State* L)

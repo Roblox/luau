@@ -1,0 +1,17 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_on_unannotated_value_does_not_extend_its_type.luau(11,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+_luau_print (14, 9): (Money, object) -> any
+
+'''
+nonstrict = ""
+runtime = ""
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_on_unannotated_value_does_not_extend_its_type.luau(11,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+_luau_print (14, 9): (Money, object) -> any
+
+'''
+nonstrict = ""
+runtime = ""

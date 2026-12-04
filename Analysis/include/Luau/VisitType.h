@@ -3,10 +3,12 @@
 
 #include <unordered_set>
 
+#include "Luau/Ast.h"
 #include "Luau/DenseHash.h"
 #include "Luau/RecursionCounter.h"
 #include "Luau/TypePack.h"
 #include "Luau/Type.h"
+#include "Luau/Variant.h"
 #include "Type.h"
 
 LUAU_FASTINT(LuauVisitRecursionLimit)
@@ -358,6 +360,25 @@ struct GenericTypeVisitor
                 {
                     traverse(etv->indexer->indexType);
                     traverse(etv->indexer->indexResultType);
+                }
+
+                if (FFlag::DebugLuauUserDefinedClasses && etv->relation)
+                {
+                    Luau::visit(
+                        overloaded{
+                            [&](const Obj& obj)
+                            {
+                                traverse(obj.ty);
+                            },
+                            [&](const Klass& klass)
+                            {
+                                traverse(klass.ty);
+                            }
+                        },
+                        *etv->relation
+                    );
+                    for (const auto& [_, ty] : etv->privateProps)
+                        traverse(ty);
                 }
             }
         }

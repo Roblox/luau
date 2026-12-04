@@ -8,6 +8,7 @@
 
 LUAU_FASTFLAGVARIABLE(LuauCodegenX64ConflictCheck)
 LUAU_FLAGVERSION(LuauCodegenX64ConflictCheck, 2)
+LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 
 // x64 assembly allows memory operands, but IR separates loads from uses
 // To improve final x64 lowering, we try to 'inline' single-use register/constant loads into some of our instructions

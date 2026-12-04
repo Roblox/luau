@@ -1,0 +1,21 @@
+[flags-on]
+strict = '''
+./analysis/classes/class_with_private_fields_inheriting_constructor.luau(11,1): TypeError: 'Dog' inherits a constructor from 'Animal', so it needs to define one too
+./analysis/classes/class_with_private_fields_inheriting_constructor.luau(11,1): TypeError: Dog needs to define a constructor because it has private fields
+'''
+nonstrict = '''
+./analysis/classes/class_with_private_fields_inheriting_constructor.luau(11,1): TypeError: Dog needs to define a constructor because it has private fields
+./analysis/classes/class_with_private_fields_inheriting_constructor.luau(11,1): TypeError: 'Dog' inherits a constructor from 'Animal', so it needs to define one too
+'''
+runtime = ""
+
+[flags-off]
+strict = '''
+./analysis/classes/class_with_private_fields_inheriting_constructor.luau(11,1): TypeError: 'Dog' inherits a constructor from 'Animal', so it needs to define one too
+./analysis/classes/class_with_private_fields_inheriting_constructor.luau(11,1): TypeError: Dog needs to define a constructor because it has private fields
+'''
+nonstrict = '''
+./analysis/classes/class_with_private_fields_inheriting_constructor.luau(11,1): TypeError: Dog needs to define a constructor because it has private fields
+./analysis/classes/class_with_private_fields_inheriting_constructor.luau(11,1): TypeError: 'Dog' inherits a constructor from 'Animal', so it needs to define one too
+'''
+runtime = ""

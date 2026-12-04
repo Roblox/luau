@@ -10,6 +10,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
+
 namespace Luau
 {
 namespace CodeGen
@@ -550,6 +552,18 @@ const char* getCmdName(IrCmd cmd)
         return "BUFFER_WRITEF32X4";
     case IrCmd::JUMP_CMP_PROTOID:
         return "JUMP_CMP_PROTOID";
+    case IrCmd::FALLBACK_NEWCLASS:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        return "FALLBACK_NEWCLASS";
+    case IrCmd::FALLBACK_NEWCLASSMEMBER:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        return "FALLBACK_NEWCLASSMEMBER";
+    case IrCmd::FALLBACK_GETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        return "FALLBACK_GETPRIVATEFIELD";
+    case IrCmd::FALLBACK_SETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        return "FALLBACK_SETPRIVATEFIELD";
     }
 
     LUAU_UNREACHABLE();

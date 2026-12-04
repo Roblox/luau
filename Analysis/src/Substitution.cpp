@@ -134,6 +134,7 @@ static TypeId shallowClone(TypeId ty, TypeArena& dest, const TxnLog* log)
             {
                 clone.isOpen = a.isOpen;
                 clone.relation = a.relation;
+                clone.privateProps = a.privateProps;
             }
             return dest.addType(std::move(clone));
         }
@@ -280,6 +281,9 @@ void Tarjan::visitChildren(TypeId ty, int index)
                 },
                 *etv->relation
             );
+
+            for (const auto& [_, ty] : etv->privateProps)
+                visitChild(ty);
         }
     }
     else if (const NegationType* ntv = get<NegationType>(ty))
@@ -886,6 +890,9 @@ void Substitution::replaceChildren(TypeId ty)
                 },
                 *etv->relation
             );
+
+            for (auto& [_, ty] : etv->privateProps)
+                ty = replace(ty);
         }
     }
     else if (NegationType* ntv = getMutable<NegationType>(ty))

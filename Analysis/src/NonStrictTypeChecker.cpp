@@ -487,6 +487,9 @@ struct NonStrictTypeChecker
     {
         LUAU_ASSERT(FFlag::DebugLuauUserDefinedClasses);
 
+        bool hasPrivateProp = false;
+        bool hasConstructor = false;
+
         for (auto prop : declClass->members)
         {
             Luau::visit(
@@ -494,15 +497,24 @@ struct NonStrictTypeChecker
                     [&](const AstClassProperty& classProp)
                     {
                         visit(classProp.ty);
+
+                        if (classProp.access == AstClassAccess::Private)
+                            hasPrivateProp = true;
                     },
                     [&](const AstClassMethod& method)
                     {
                         visit(method.function);
+
+                        if (method.functionName == "__init")
+                            hasConstructor = true;
                     }
                 },
                 prop
             );
         }
+
+        if (hasPrivateProp && !hasConstructor)
+            reportError(MissingConstructor{declClass->getName().value, "", true}, declClass->location);
 
         if (declClass->super)
         {
@@ -558,7 +570,7 @@ struct NonStrictTypeChecker
             if (!constructorDefined)
             {
                 if (std::optional<Name> ancestor = propInInheritanceChain(superInstanceEtv, "__init"))
-                    reportError(MissingConstructor{Name(declClass->getName().value), *ancestor}, declClass->location);
+                    reportError(MissingConstructor{Name(declClass->getName().value), *ancestor, false}, declClass->location);
             }
         }
 

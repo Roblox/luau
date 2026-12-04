@@ -10,6 +10,9 @@
 
 #include <limits.h>
 
+LUAU_FASTFLAG(LuauCompileConstantRecordFix)
+LUAU_FASTFLAGVARIABLE(LuauCompileConstantModelIife)
+
 namespace Luau
 {
 namespace Compile
@@ -112,8 +115,16 @@ struct CostVisitor : AstVisitor
 
     Cost model(AstExpr* node)
     {
-        if (constants.contains(node))
-            return Cost(0, Cost::kLiteral);
+        if (FFlag::LuauCompileConstantRecordFix)
+        {
+            if (const Constant* constant = constants.find(node); constant && constant->type != Constant::Type_Unknown)
+                return Cost(0, Cost::kLiteral);
+        }
+        else
+        {
+            if (constants.contains(node))
+                return Cost(0, Cost::kLiteral);
+        }
 
         if (AstExprGroup* expr = node->as<AstExprGroup>())
         {
@@ -156,6 +167,17 @@ struct CostVisitor : AstVisitor
                 Cost ac = model(expr->args.data[i]);
                 // for constants/locals we still need to copy them to the argument list
                 cost += ac.model == 0 && !builtinShort ? Cost(1) : ac;
+            }
+
+            if (FFlag::LuauCompileConstantModelIife)
+            {
+                // IIFE are force-inlined, so we need to include their cost into the caller
+                if (AstExprFunction* func = unwrapExprOfType<AstExprFunction>(expr->func))
+                {
+                    CostVisitor inner{builtins, constants};
+                    func->body->visit(&inner);
+                    cost += inner.result;
+                }
             }
 
             return cost;

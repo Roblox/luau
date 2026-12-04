@@ -5,6 +5,7 @@
 #include "Luau/IrData.h"
 
 LUAU_FASTFLAG(LuauCodegenX64ConflictCheck)
+LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
 
 namespace Luau
 {
@@ -280,6 +281,30 @@ void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
             visitor.maybeUse(OP_A(inst));
             visitor.maybeUse(OP_B(inst));
         }
+        break;
+
+    case IrCmd::FALLBACK_NEWCLASS:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        visitor.maybeUse(OP_C(inst));
+
+        visitor.def(OP_B(inst));
+        break;
+
+    case IrCmd::FALLBACK_NEWCLASSMEMBER:
+    case IrCmd::FALLBACK_SETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        visitor.use(OP_B(inst));
+        visitor.use(OP_C(inst));
+        break;
+
+    case IrCmd::FALLBACK_GETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        visitor.use(OP_C(inst));
+
+        if (unsigned flags = function.uintOp(OP_D(inst)); (flags & 0x1u) != 0)
+            visitor.defRange(vmRegOp(OP_B(inst)), 2);
+        else
+            visitor.def(OP_B(inst));
         break;
 
     default:

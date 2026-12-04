@@ -1,0 +1,25 @@
+[flags-on]
+strict = '''
+./analysis/tables/union_of_arrays_assignment.luau(3,1): TypeError: Cannot assign a value of type number to a field of type never
+ caused by the indexer being given the following incompatible types:
+    {number} | {string}
+There are no values that could safely satisfy all of these types at once.
+./analysis/tables/union_of_arrays_assignment.luau(4,1): TypeError: Cannot assign a value of type boolean to a field of type never
+ caused by the indexer being given the following incompatible types:
+    {number} | {string}
+There are no values that could safely satisfy all of these types at once.
+./analysis/tables/union_of_arrays_assignment.luau(5,1): TypeError: Cannot assign a value of type {{number} | {string}} to a field of type never
+ caused by the indexer being given the following incompatible types:
+    {number} | {string}
+There are no values that could safely satisfy all of these types at once.
+./analysis/tables/union_of_arrays_assignment.luau(6,15): TypeError: Expected this to be '{number} | {string}', but got '{boolean}'
+'''
+nonstrict = ""
+runtime = ""
+
+[flags-off]
+strict = '''
+./analysis/tables/union_of_arrays_assignment.luau(6,15): TypeError: Expected this to be '{number} | {string}', but got '{boolean}'
+'''
+nonstrict = ""
+runtime = ""

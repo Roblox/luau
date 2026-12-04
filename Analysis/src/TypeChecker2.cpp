@@ -2,7 +2,6 @@
 #include "Luau/TypeChecker2.h"
 
 #include "Luau/Ast.h"
-#include "Luau/AstUtils.h"
 #include "Luau/AstQuery.h"
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Common.h"
@@ -36,7 +35,6 @@
 LUAU_FASTFLAG(DebugLuauMagicTypes)
 LUAU_FASTFLAGVARIABLE(LuauSkipUnusedTypeTraversals)
 LUAU_FASTFLAGVARIABLE(LuauCheckFunctionStatementTypes)
-LUAU_FASTFLAG(LuauImproveUniqueTableWidthSubtyping)
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
 LUAU_FASTFLAG(LuauExperimentalIfLocalAnalysis)
 LUAU_FASTFLAG(LuauDoesCallErrorUnwrapsGroups)
@@ -44,6 +42,8 @@ LUAU_FASTFLAG(LuauOneBitAssumedConstraintTracking)
 LUAU_FASTFLAG(LuauExperimentalWhileLocalAnalysis)
 LUAU_FASTFLAGVARIABLE(LuauTypeCheckGeneralizedIterationSoundness)
 LUAU_FASTFLAGVARIABLE(LuauTypeCheckUseNotIterable)
+LUAU_FASTFLAGVARIABLE(LuauErrorSuppressionIncludedInGenerics)
+LUAU_FASTFLAG(LuauAssignIndexHandlesUnions)
 
 namespace Luau
 {
@@ -1210,7 +1210,6 @@ std::optional<TypeId> TypeChecker2::getBindingType(AstExpr* expr)
 
 void TypeChecker2::reportErrorsFromAssigningToNever(AstExpr* lhs, TypeId rhsType)
 {
-
     if (auto indexName = lhs->as<AstExprIndexName>())
     {
         TypeId indexedType = lookupType(indexName->expr);
@@ -1235,6 +1234,14 @@ void TypeChecker2::reportErrorsFromAssigningToNever(AstExpr* lhs, TypeId rhsType
         const auto propTypes = lookupProp(norm.get(), prop, ValueContext::LValue, lhs->location, builtinTypes->stringType, module->errors);
 
         reportError(CannotAssignToNever{rhsType, propTypes.typesOfProp, CannotAssignToNever::Reason::PropertyNarrowed}, lhs->location);
+    }
+    else if (FFlag::LuauAssignIndexHandlesUnions)
+    {
+        if (const AstExprIndexExpr* indexExpr = lhs->as<AstExprIndexExpr>())
+        {
+            TypeId indexedType = lookupType(indexExpr->expr);
+            reportError(CannotAssignToNever{rhsType, {indexedType}, CannotAssignToNever::Reason::IndexerNarrowed}, lhs->location);
+        }
     }
 }
 
@@ -1438,23 +1445,49 @@ void TypeChecker2::visit(AstStatClass* stat)
         checkMemberOverrides(stat, superInstanceEtv);
     }
 
+    const ExternType* instanceType = nullptr;
+    if (const TypeId* instanceTy = module->astClassInstanceTypes.find(stat))
+        instanceType = get<ExternType>(follow(*instanceTy));
+
+    if (instanceType)
+        classStack.insert(instanceType);
+    else
+        reportError(
+            InternalError{format("Internal error: Type inference failed to record the type of class '%s'", stat->getName().value)}, stat->location
+        );
+
+    bool hasPrivateProp = false;
+    bool hasConstructor = false;
+
     for (const auto& member : stat->members)
     {
         if (const auto* prop = member.get_if<AstClassProperty>())
         {
             if (prop->ty)
                 visit(prop->ty);
+
+            if (prop->access == AstClassAccess::Private)
+                hasPrivateProp = true;
         }
         else if (const auto* method = member.get_if<AstClassMethod>())
         {
             visit(method->function);
 
             if (method->functionName == "__init")
+            {
                 visitConstructor(stat, method, superInstanceEtv);
+                hasConstructor = true;
+            }
         }
         else
             LUAU_ASSERT(!"Unknown class member!");
     }
+
+    if (instanceType)
+        classStack.erase(instanceType);
+
+    if (hasPrivateProp && !hasConstructor)
+        reportError(MissingConstructor{Name(stat->getName().value), "", true}, stat->location);
 }
 
 void TypeChecker2::checkMemberOverrides(AstStatClass* stat, const ExternType* superInstanceEtv)
@@ -1489,7 +1522,7 @@ void TypeChecker2::checkMemberOverrides(AstStatClass* stat, const ExternType* su
     if (!constructorDefined)
     {
         if (std::optional<Name> ancestor = propInInheritanceChain(superInstanceEtv, "__init"))
-            reportError(MissingConstructor{Name(stat->getName().value), *ancestor}, stat->location);
+            reportError(MissingConstructor{Name(stat->getName().value), *ancestor, false}, stat->location);
     }
 }
 
@@ -1986,7 +2019,7 @@ void TypeChecker2::visitCall(AstExprCall* call)
     if (selectedOverloadTy)
     {
         SubtypingResult result = subtyping->isSubtype(*originalCallTy, *selectedOverloadTy, scope);
-        if (result.isSubtype)
+        if (result.isSubtype || (FFlag::LuauErrorSuppressionIncludedInGenerics && result.isErrorSuppressing))
             fnTy = follow(*selectedOverloadTy);
 
         if (result.isErrorSuppressing)
@@ -2318,17 +2351,115 @@ TypeId TypeChecker2::stripFromNilAndReport(TypeId ty, const Location& location)
     return ty;
 }
 
-void TypeChecker2::visitExprName(AstExpr* expr, Location location, const std::string& propName, ValueContext context, TypeId astIndexExprTy)
+
+
+void TypeChecker2::checkPrivateFieldAccess(TypeId exprType, Location location, const std::string& propName, ValueContext context)
+{
+    const ExternType* cls = get<ExternType>(follow(exprType));
+
+    if (!cls)
+    {
+        std::shared_ptr<const NormalizedType> norm = normalizer.normalize(exprType);
+        if (!norm)
+        {
+            reportError(NormalizationTooComplex{}, location);
+            return;
+        }
+        if (norm->shouldSuppressErrors())
+        {
+            // if no enclosing class has this prop, then we report an error anyway
+            bool propFound = false;
+            for (const ExternType* et : classStack)
+            {
+                if (lookupPrivateProp(et, propName))
+                {
+                    propFound = true;
+                    break;
+                }
+            }
+            if (!propFound)
+                reportError(IllegalPrivateAccess{{}, propName, IllegalPrivateAccess::Reasoning::UnknownProp}, location);
+            return;
+        }
+    }
+
+    // Is this a user-defined class?
+    if (!cls || !cls->relation)
+    {
+        reportError(IllegalPrivateAccess{{}, propName, IllegalPrivateAccess::Reasoning::NotAClass}, location);
+        return;
+    }
+
+    if (const Klass* klass = cls->relation->get_if<Klass>()) // cls is an instance
+    {
+        const ExternType* klassType = get<ExternType>(klass->ty);
+        LUAU_ASSERT(klassType);
+        // Does this class have this private property?
+        if (!lookupPrivateProp(cls, propName))
+        {
+            reportError(IllegalPrivateAccess{cls->name, propName, IllegalPrivateAccess::Reasoning::UnknownPropOnInstance}, location);
+            return;
+        }
+        // Can we access this class's private properties?
+        if (!classStack.contains(cls))
+        {
+            reportError(IllegalPrivateAccess{cls->name, propName, IllegalPrivateAccess::Reasoning::NonMethodContext}, location);
+            return;
+        }
+        // Are we trying to write to a static private?
+        if (context == ValueContext::LValue && klassType->privateProps.contains(propName))
+        {
+            reportError(PropertyAccessViolation{exprType, propName, PropertyAccessViolation::CannotWrite}, location);
+            return;
+        }
+    }
+    else if (const Obj* obj = cls->relation->get_if<Obj>()) // cls is a class
+    {
+        // Does this class have this private property?
+        if (!cls->privateProps.contains(propName))
+        {
+            reportError(IllegalPrivateAccess{cls->name, propName, IllegalPrivateAccess::Reasoning::UnknownPropOnClass}, location);
+            return;
+        }
+        // Can we access this class's private properties?
+        if (!classStack.contains(get<ExternType>(obj->ty)))
+        {
+            reportError(IllegalPrivateAccess{cls->name, propName, IllegalPrivateAccess::Reasoning::NonMethodContext}, location);
+            return;
+        }
+        // Are we trying to write to a static private?
+        if (context == ValueContext::LValue)
+        {
+            reportError(PropertyAccessViolation{exprType, propName, PropertyAccessViolation::CannotWrite}, location);
+            return;
+        }
+    }
+    else
+        LUAU_UNREACHABLE();
+}
+
+void TypeChecker2::visitExprName(
+    AstExpr* expr,
+    Location location,
+    const std::string& propName,
+    ValueContext context,
+    TypeId astIndexExprTy,
+    bool privateFieldAccess
+)
 {
     visit(expr, ValueContext::RValue);
     TypeId leftType = stripFromNilAndReport(lookupType(expr), location);
-    checkIndexTypeFromType(leftType, propName, context, location, astIndexExprTy);
+
+    if (FFlag::DebugLuauUserDefinedClasses && privateFieldAccess)
+        checkPrivateFieldAccess(leftType, location, propName, context);
+    else
+        checkIndexTypeFromType(leftType, propName, context, location, astIndexExprTy);
 }
 
 void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
 {
     // If we're indexing like _.foo - foo could either be a prop or a string.
-    visitExprName(indexName->expr, indexName->location, indexName->index.value, context, builtinTypes->stringType);
+    visitExprName(indexName->expr, indexName->location, indexName->index.value, context, builtinTypes->stringType, indexName->privateAccess);
 }
 
 void TypeChecker2::indexExprMetatableHelper(AstExprIndexExpr* indexExpr, const MetatableType* metaTable, TypeId exprType, TypeId indexType)
@@ -4224,6 +4355,23 @@ PropertyTypes TypeChecker2::lookupProp(
     return {std::move(typesOfProp), std::move(typesMissingTheProp)};
 }
 
+// Helper method to generate IllegalPrivateAccess error from a private-looking access
+static std::optional<IllegalPrivateAccess> privateAccessOutsideMethodError(const ExternType* et, const std::string& prop)
+{
+    LUAU_ASSERT(FFlag::DebugLuauUserDefinedClasses);
+
+    if (!et->relation || prop[0] != '_' || prop[1] == '_')
+        return std::nullopt;
+
+    if (lookupPrivateProp(et, prop))
+        return IllegalPrivateAccess{et->name, prop, IllegalPrivateAccess::Reasoning::NonMethodContext};
+
+    return IllegalPrivateAccess{
+        et->name,
+        prop,
+        et->relation->get_if<Klass>() ? IllegalPrivateAccess::Reasoning::UnknownPropOnInstance : IllegalPrivateAccess::Reasoning::UnknownPropOnClass
+    };
+}
 
 void TypeChecker2::checkIndexTypeFromType(
     TypeId tableTy,
@@ -4264,7 +4412,16 @@ void TypeChecker2::checkIndexTypeFromType(
                 reportError(NotATable{tableTy}, location);
             else if (auto et = get<ExternType>(tableTy))
             {
-                if (et->indexer)
+                if (FFlag::DebugLuauUserDefinedClasses)
+                {
+                    if (std::optional<IllegalPrivateAccess> privateErr = privateAccessOutsideMethodError(et, prop))
+                        reportError(*privateErr, location);
+                    else if (et->indexer)
+                        reportError(UnknownProperty{tableTy, prop}, location);
+                    else
+                        reportError(PropertyAccessViolation{tableTy, prop, PropertyAccessViolation::CannotWrite}, location);
+                }
+                else if (et->indexer)
                     reportError(UnknownProperty{tableTy, prop}, location);
                 else
                     reportError(PropertyAccessViolation{tableTy, prop, PropertyAccessViolation::CannotWrite}, location);
@@ -4277,6 +4434,17 @@ void TypeChecker2::checkIndexTypeFromType(
             const auto rvPropTypes = lookupProp(norm.get(), prop, ValueContext::LValue, location, astIndexExprType, dummy);
             if (rvPropTypes.foundOneProp() && rvPropTypes.noneMissingProp())
                 reportError(PropertyAccessViolation{tableTy, prop, PropertyAccessViolation::CannotRead}, location);
+            else if (FFlag::DebugLuauUserDefinedClasses)
+            {
+                std::optional<IllegalPrivateAccess> privateErr;
+                if (const ExternType* et = get<ExternType>(tableTy))
+                    privateErr = privateAccessOutsideMethodError(et, prop);
+
+                if (privateErr)
+                    reportError(std::move(*privateErr), location);
+                else
+                    reportError(UnknownProperty{tableTy, prop}, location);
+            }
             else
                 reportError(UnknownProperty{tableTy, prop}, location);
         }

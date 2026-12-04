@@ -1,0 +1,29 @@
+[flags-on]
+strict = '''
+./analysis/fuzzer/fuzzer_uninitialized_global_assigned_setmetatable_with_call_arg.luau(2,1): TypeError: Unknown global 'x'; consider assigning to it first
+./analysis/fuzzer/fuzzer_uninitialized_global_assigned_setmetatable_with_call_arg.luau(2,21): TypeError: Unknown global 'f'; consider assigning to it first
+'''
+nonstrict = '''
+./analysis/fuzzer/fuzzer_uninitialized_global_assigned_setmetatable_with_call_arg.luau(2,21): TypeError: Unknown global 'f'; consider assigning to it first
+'''
+runtime = '''
+Warning: unrecognized flag 'LuauFillInUninitializedGlobals'.
+./analysis/fuzzer/fuzzer_uninitialized_global_assigned_setmetatable_with_call_arg.luau:2: attempt to call a nil value
+stacktrace:
+./analysis/fuzzer/fuzzer_uninitialized_global_assigned_setmetatable_with_call_arg.luau:2
+'''
+
+[flags-off]
+strict = '''
+./analysis/fuzzer/fuzzer_uninitialized_global_assigned_setmetatable_with_call_arg.luau(2,1): TypeError: Unknown global 'x'; consider assigning to it first
+./analysis/fuzzer/fuzzer_uninitialized_global_assigned_setmetatable_with_call_arg.luau(2,21): TypeError: Unknown global 'f'; consider assigning to it first
+'''
+nonstrict = '''
+./analysis/fuzzer/fuzzer_uninitialized_global_assigned_setmetatable_with_call_arg.luau(2,21): TypeError: Unknown global 'f'; consider assigning to it first
+'''
+runtime = '''
+Warning: unrecognized flag 'LuauFillInUninitializedGlobals'.
+./analysis/fuzzer/fuzzer_uninitialized_global_assigned_setmetatable_with_call_arg.luau:2: attempt to call a nil value
+stacktrace:
+./analysis/fuzzer/fuzzer_uninitialized_global_assigned_setmetatable_with_call_arg.luau:2
+'''

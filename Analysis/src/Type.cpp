@@ -1094,6 +1094,24 @@ const ExternType* getClassInstanceType(TypeId classTy)
     return nullptr;
 }
 
+const TypeId* lookupPrivateProp(const ExternType* et, const Name& name)
+{
+    if (!et->relation)
+        return nullptr;
+
+    if (const TypeId* propType = et->privateProps.find(name))
+        return propType;
+
+    if (const Klass* klass = et->relation->get_if<Klass>())
+    {
+        const ExternType* klassType = get<ExternType>(follow(klass->ty));
+        LUAU_ASSERT(klassType);
+        return klassType->privateProps.find(name);
+    }
+
+    return nullptr;
+}
+
 const std::vector<TypeId>& getTypes(const UnionType* utv)
 {
     return utv->options;

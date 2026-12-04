@@ -1,0 +1,15 @@
+[flags-on]
+strict = '''
+_luau_print (14, 17): Vec
+
+'''
+nonstrict = ""
+runtime = ""
+
+[flags-off]
+strict = '''
+_luau_print (14, 17): Vec
+
+'''
+nonstrict = ""
+runtime = ""

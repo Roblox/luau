@@ -8550,6 +8550,109 @@ bb_fallback_1:
     );
 }
 
+TEST_CASE_FIXTURE(LoweringFixture, "ClassFallbackNewClass")
+{
+    ScopedFastFlag debugLuauUserDefinedClasses{FFlag::DebugLuauUserDefinedClasses, true};
+    ScopedFastFlag debugLuauUserDefinedClassesRuntime{FFlag::DebugLuauUserDefinedClassesRuntime, true};
+
+    assemblyOptions.includeCfgInfo = Luau::CodeGen::IncludeCfgInfo::Yes;
+    assemblyOptions.includeRegFlowInfo = Luau::CodeGen::IncludeRegFlowInfo::Yes;
+
+    // Base class has no superclass register, derived class reads the base class register
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(R"(
+local function foo()
+    local class Animal
+        public species: string
+        function live(self)
+            return 1
+        end
+        private function _hidden(self)
+            return 2
+        end
+    end
+    local class Cat extends Animal
+    end
+    return Cat
+end
+)"),
+        R"(
+; function live($arg0) line 5
+bb_bytecode_0:
+  STORE_DOUBLE R1, 1
+  STORE_TAG R1, tnumber
+  INTERRUPT 1u
+  RETURN R1, 1i
+; function _hidden($arg0) line 8
+bb_bytecode_0:
+  STORE_DOUBLE R1, 2
+  STORE_TAG R1, tnumber
+  INTERRUPT 1u
+  RETURN R1, 1i
+; function foo() line 2
+bb_bytecode_0:
+  FALLBACK_NEWCLASS 0u, R0, undef
+  FALLBACK_DUPCLOSURE 2u, R1, K2 ()
+  FALLBACK_NEWCLASSMEMBER 3u, R0, R1
+  FALLBACK_DUPCLOSURE 5u, R1, K4 ()
+  FALLBACK_NEWCLASSMEMBER 6u, R0, R1
+  FALLBACK_NEWCLASS 8u, R1, R0
+  INTERRUPT 10u
+  RETURN R1, 1i
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "ClassFallbackPrivateFields")
+{
+    ScopedFastFlag debugLuauUserDefinedClasses{FFlag::DebugLuauUserDefinedClasses, true};
+    ScopedFastFlag debugLuauUserDefinedClassesRuntime{FFlag::DebugLuauUserDefinedClassesRuntime, true};
+
+    assemblyOptions.includeCfgInfo = Luau::CodeGen::IncludeCfgInfo::Yes;
+    assemblyOptions.includeRegFlowInfo = Luau::CodeGen::IncludeRegFlowInfo::Yes;
+
+    // Covers private field reads and writes, and a private method call which defines both the method and 'self' registers
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(R"(
+class C
+    private _x: number
+    private function _helper(self)
+        return self._x
+    end
+    function set(self, x)
+        self._x = x
+    end
+    function get(self)
+        return self:_helper()
+    end
+end
+)"),
+        R"(
+; function _helper($arg0) line 4
+bb_bytecode_0:
+; in regs: R0
+  FALLBACK_GETPRIVATEFIELD 0u, R1, R0, 0u
+  INTERRUPT 2u
+  RETURN R1, 1i
+; function set($arg0, $arg1) line 7
+bb_bytecode_0:
+; in regs: R0, R1
+  FALLBACK_SETPRIVATEFIELD 0u, R1, R0
+  INTERRUPT 2u
+  RETURN R0, 0i
+; function get($arg0) line 10
+bb_bytecode_0:
+; in regs: R0
+  FALLBACK_GETPRIVATEFIELD 0u, R1, R0, 1u
+  INTERRUPT 2u
+  SET_SAVEDPC 3u
+  CALL R1, 1i, -1i
+  INTERRUPT 3u
+  RETURN R1, -1i
+)"
+    );
+}
+
 TEST_CASE_FIXTURE(LoweringFixture, "RuntimeFeedbackCounters")
 {
     ScopedFastFlag luauCodeGenRuntimeFeedback{FFlag::LuauCodegenRuntimeFeedback, true};

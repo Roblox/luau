@@ -18,6 +18,7 @@
 
 LUAU_FASTFLAGVARIABLE(LuauCodegenMetatableCache)
 LUAU_FASTFLAG(LuauCodegenMultiLaneDot)
+LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
 
 namespace Luau
 {
@@ -3837,6 +3838,35 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         jumpOrFallthrough(blockOp(OP_C(inst)), next);
         break;
     }
+    case IrCmd::FALLBACK_NEWCLASS:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        CODEGEN_ASSERT(OP_B(inst).kind == IrOpKind::VmReg);
+        CODEGEN_ASSERT(OP_C(inst).kind == IrOpKind::VmReg || OP_C(inst).kind == IrOpKind::Undef);
+
+        emitFallback(regs, build, offsetof(NativeContext, executeNEWCLASS), uintOp(OP_A(inst)));
+        break;
+    case IrCmd::FALLBACK_NEWCLASSMEMBER:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        CODEGEN_ASSERT(OP_B(inst).kind == IrOpKind::VmReg);
+        CODEGEN_ASSERT(OP_C(inst).kind == IrOpKind::VmReg);
+
+        emitFallback(regs, build, offsetof(NativeContext, executeNEWCLASSMEMBER), uintOp(OP_A(inst)));
+        break;
+    case IrCmd::FALLBACK_GETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        CODEGEN_ASSERT(OP_B(inst).kind == IrOpKind::VmReg);
+        CODEGEN_ASSERT(OP_C(inst).kind == IrOpKind::VmReg);
+        CODEGEN_ASSERT(OP_D(inst).kind == IrOpKind::Constant);
+
+        emitFallback(regs, build, offsetof(NativeContext, executeGETPRIVATEFIELD), uintOp(OP_A(inst)));
+        break;
+    case IrCmd::FALLBACK_SETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        CODEGEN_ASSERT(OP_B(inst).kind == IrOpKind::VmReg);
+        CODEGEN_ASSERT(OP_C(inst).kind == IrOpKind::VmReg);
+
+        emitFallback(regs, build, offsetof(NativeContext, executeSETPRIVATEFIELD), uintOp(OP_A(inst)));
+        break;
 
     // Pseudo instructions
     case IrCmd::NOP:

@@ -1,0 +1,19 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_of_value_not_known_to_be_enclosing_class_instance.luau(11,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_of_value_not_known_to_be_enclosing_class_instance.luau(15,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_of_value_not_known_to_be_enclosing_class_instance.luau(19,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_of_value_not_known_to_be_enclosing_class_instance.luau(24,32): TypeError: Expected this to be 'object', but got '{ _cents: number }'
+'''
+nonstrict = ""
+runtime = ""
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_of_value_not_known_to_be_enclosing_class_instance.luau(11,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_of_value_not_known_to_be_enclosing_class_instance.luau(15,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_of_value_not_known_to_be_enclosing_class_instance.luau(19,16): TypeError: Attempt to access private property of a value which is not exactly a class or an instance of a class
+./analysis/classes/private_access_of_value_not_known_to_be_enclosing_class_instance.luau(24,32): TypeError: Expected this to be 'object', but got '{ _cents: number }'
+'''
+nonstrict = ""
+runtime = ""

@@ -20,6 +20,7 @@ LUAU_FASTINTVARIABLE(LuauIndentTypeMismatchMaxTypeLength, 10)
 LUAU_FASTINTVARIABLE(LuauCyclicSccWarningDisplayLimit, 10)
 LUAU_FASTFLAG(LuauCyclicRequireTypeInference)
 LUAU_FASTFLAG(DebugLuauUserDefinedClasses)
+LUAU_FASTFLAG(LuauAssignIndexHandlesUnions)
 
 static std::string wrongNumberOfArgsString(
     size_t expectedCount,
@@ -195,8 +196,18 @@ struct ErrorConverter
         TypeId t = follow(e.table);
         if (get<TableType>(t))
             return "Key '" + e.key + "' not found in table '" + Luau::toString(t) + "'";
-        else if (get<ExternType>(t))
-            return "Key '" + e.key + "' not found in external type '" + Luau::toString(t) + "'";
+        else if (const ExternType* ex = get<ExternType>(t))
+        {
+            if (FFlag::DebugLuauUserDefinedClasses && ex->relation)
+            {
+                if (ex->relation->get_if<Obj>())
+                    return "Property '" + e.key + "' not found in class '" + Luau::toString(t) + "'";
+                else
+                    return "Property '" + e.key + "' not found in instance of class '" + Luau::toString(t) + "'";
+            }
+            else
+                return "Key '" + e.key + "' not found in external type '" + Luau::toString(t) + "'";
+        }
         else
             return "Type '" + Luau::toString(e.table) + "' does not have key '" + e.key + "'";
     }
@@ -873,6 +884,17 @@ struct ErrorConverter
                     result += "    " + toString(ty) + "\n";
                 result += "There are no values that could safely satisfy all of these types at once.";
             }
+            break;
+        case Luau::CannotAssignToNever::Reason::IndexerNarrowed:
+            LUAU_ASSERT(FFlag::LuauAssignIndexHandlesUnions);
+            if (!e.cause.empty())
+            {
+                result += "\n caused by the indexer being given the following incompatible types:\n";
+                for (TypeId ty : e.cause)
+                    result += "    " + toString(ty) + "\n";
+                result += "There are no values that could safely satisfy all of these types at once.";
+            }
+            break;
         }
 
         return result;
@@ -1074,12 +1096,32 @@ struct ErrorConverter
 
     std::string operator()(const MissingConstructor& e) const
     {
-        return "'" + e.className + "' inherits a constructor from '" + e.superName + "', so it needs to define one too";
+        return e.neededForPrivateProps ? e.className + " needs to define a constructor because it has private fields"
+                                       : "'" + e.className + "' inherits a constructor from '" + e.superName + "', so it needs to define one too";
     }
 
     std::string operator()(const NotIterable& e) const
     {
         return "`" + toString(e.ty) + "` is not iterable";
+    }
+
+    std::string operator()(const IllegalPrivateAccess& e) const
+    {
+        switch (e.reasoning)
+        {
+        case IllegalPrivateAccess::Reasoning::UnknownProp:
+            return "Attempt to access unknown private property '" + e.propName + "'";
+        case IllegalPrivateAccess::Reasoning::NonMethodContext:
+            return "Attempt to access private property of class '" + e.className + "' outside a method of that class";
+        case IllegalPrivateAccess::Reasoning::NotAClass:
+            return "Attempt to access private property of a value which is not exactly a class or an instance of a class";
+        case IllegalPrivateAccess::Reasoning::UnknownPropOnClass:
+            return "Attempt to access unknown private property of class '" + e.className + "'. Is '" + e.propName + "' a method?";
+        case IllegalPrivateAccess::Reasoning::UnknownPropOnInstance:
+            return "Attempt to access unknown private property '" + e.propName + "' on an instance of class '" + e.className + "'";
+        default:
+            LUAU_UNREACHABLE();
+        }
     }
 };
 
@@ -1330,12 +1372,17 @@ bool IllegalClassPropertyOverride::operator==(const IllegalClassPropertyOverride
 
 bool MissingConstructor::operator==(const MissingConstructor& rhs) const
 {
-    return className == rhs.className && superName == rhs.superName;
+    return className == rhs.className && superName == rhs.superName && neededForPrivateProps == rhs.neededForPrivateProps;
 }
 
 bool NotIterable::operator==(const NotIterable& rhs) const
 {
     return ty == rhs.ty;
+}
+
+bool IllegalPrivateAccess::operator==(const IllegalPrivateAccess& rhs) const
+{
+    return className == rhs.className && propName == rhs.propName && reasoning == rhs.reasoning;
 }
 
 
@@ -1845,6 +1892,9 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     else if constexpr (std::is_same_v<T, NotIterable>)
     {
         e.ty = clone(e.ty);
+    }
+    else if constexpr (std::is_same_v<T, IllegalPrivateAccess>)
+    {
     }
     else
         static_assert(always_false_v<T>, "Non-exhaustive type switch");

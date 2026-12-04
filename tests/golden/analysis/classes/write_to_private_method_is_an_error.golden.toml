@@ -1,0 +1,21 @@
+[flags-on]
+strict = '''
+./analysis/classes/write_to_private_method_is_an_error.luau(7,9): TypeError: Property _helper of type 'Helper' is read-only
+./analysis/classes/write_to_private_method_is_an_error.luau(8,9): TypeError: Property _helper of type 'Helper' is read-only
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/write_to_private_method_is_an_error.luau:7: Attempt to assign static field of a class
+stacktrace:
+'''
+
+[flags-off]
+strict = '''
+./analysis/classes/write_to_private_method_is_an_error.luau(7,9): TypeError: Property _helper of type 'Helper' is read-only
+./analysis/classes/write_to_private_method_is_an_error.luau(8,9): TypeError: Property _helper of type 'Helper' is read-only
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/write_to_private_method_is_an_error.luau:7: Attempt to assign static field of a class
+stacktrace:
+'''

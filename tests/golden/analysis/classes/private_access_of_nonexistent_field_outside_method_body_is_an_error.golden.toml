@@ -1,0 +1,25 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_of_nonexistent_field_outside_method_body_is_an_error.luau(16,12): TypeError: Attempt to access unknown private property '_centz' on an instance of class 'Money'
+./analysis/classes/private_access_of_nonexistent_field_outside_method_body_is_an_error.luau(17,1): TypeError: Attempt to access unknown private property '_centz' on an instance of class 'Money'
+./analysis/classes/private_access_of_nonexistent_field_outside_method_body_is_an_error.luau(18,12): TypeError: Attempt to access unknown private property of class 'Money'. Is '_fromCentz' a method?
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_of_nonexistent_field_outside_method_body_is_an_error.luau:15: this object does not have a key named '_centz'
+stacktrace:
+./analysis/classes/private_access_of_nonexistent_field_outside_method_body_is_an_error.luau:15
+'''
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_of_nonexistent_field_outside_method_body_is_an_error.luau(16,12): TypeError: Attempt to access unknown private property '_centz' on an instance of class 'Money'
+./analysis/classes/private_access_of_nonexistent_field_outside_method_body_is_an_error.luau(17,1): TypeError: Attempt to access unknown private property '_centz' on an instance of class 'Money'
+./analysis/classes/private_access_of_nonexistent_field_outside_method_body_is_an_error.luau(18,12): TypeError: Attempt to access unknown private property of class 'Money'. Is '_fromCentz' a method?
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_of_nonexistent_field_outside_method_body_is_an_error.luau:15: this object does not have a key named '_centz'
+stacktrace:
+./analysis/classes/private_access_of_nonexistent_field_outside_method_body_is_an_error.luau:15
+'''

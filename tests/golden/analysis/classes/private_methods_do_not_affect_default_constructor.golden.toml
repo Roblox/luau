@@ -1,0 +1,15 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_methods_do_not_affect_default_constructor.luau(15,24): TypeError: Expected this to be '{ read x: number }', but got '{  }'
+./analysis/classes/private_methods_do_not_affect_default_constructor.luau(16,23): TypeError: Expected this to be '{ read x: number }', but got '{  }'
+'''
+nonstrict = ""
+runtime = ""
+
+[flags-off]
+strict = '''
+./analysis/classes/private_methods_do_not_affect_default_constructor.luau(15,24): TypeError: Expected this to be '{ read x: number }', but got '{  }'
+./analysis/classes/private_methods_do_not_affect_default_constructor.luau(16,23): TypeError: Expected this to be '{ read x: number }', but got '{  }'
+'''
+nonstrict = ""
+runtime = ""

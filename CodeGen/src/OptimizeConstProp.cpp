@@ -30,6 +30,7 @@ LUAU_FASTFLAGVARIABLE(LuauCodegenForwardSplitStore)
 LUAU_FASTFLAGVARIABLE(LuauCodegenMarkUsed)
 LUAU_FASTFLAG(LuauCodegenUserdataDirect)
 LUAU_FASTFLAG(LuauCodegenMultiLaneDot)
+LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
 
 namespace Luau
 {
@@ -3430,6 +3431,23 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         state.invalidate(IrOp{OP_B(inst).kind, vmRegOp(OP_B(inst)) + 1u});
         state.invalidate(IrOp{OP_B(inst).kind, vmRegOp(OP_B(inst)) + 2u});
         state.invalidateUserCall();
+        break;
+    case IrCmd::FALLBACK_NEWCLASS:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        state.invalidate(OP_B(inst));
+        break;
+    case IrCmd::FALLBACK_NEWCLASSMEMBER:
+    case IrCmd::FALLBACK_SETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        // NEWCLASSMEMBER can update the instance metatable, but getmetatable is defined to fail on instances, so nothing to invalidate
+        // SETPRIVATEFIELD only modifies class instances, which const prop doesn't yet track, so also nothing to invalidate
+        break;
+    case IrCmd::FALLBACK_GETPRIVATEFIELD:
+        LUAU_ASSERT(FFlag::DebugLuauUserDefinedClassesRuntime);
+        if (unsigned flags = function.uintOp(OP_D(inst)); (flags & 0x1u) != 0)
+            state.invalidateRegisterRange(vmRegOp(OP_B(inst)), 2);
+        else
+            state.invalidate(OP_B(inst));
         break;
     }
 }

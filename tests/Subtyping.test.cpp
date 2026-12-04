@@ -19,7 +19,6 @@
 #include <initializer_list>
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
-LUAU_FASTFLAG(LuauImproveUniqueTableWidthSubtyping)
 LUAU_FASTFLAG(LuauRefactorStringSemanticSubtyping)
 LUAU_FASTFLAG(LuauSubtypingSkipUnreadReasoning)
 LUAU_FASTFLAG(LuauOneBitAssumedConstraintTracking)

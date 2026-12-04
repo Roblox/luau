@@ -18,9 +18,7 @@
 #include <unistd.h>
 #endif
 
-// hardcode reserve 16 gb with no reasoning behind it
 static constexpr uint64_t kCageSize = 1ull << 34;
-// runways will be 4 gb on each side
 static constexpr uint64_t kRunwaySize = 1ull << 32;
 
 static uintptr_t alignUp(uintptr_t value, uint64_t alignment)
@@ -203,8 +201,7 @@ void BufferCage::release()
     this->mappingStart = nullptr;
     this->reservedSize = 0;
     this->nextOffset = 0;
-    this->cachedRangeCount = 0;
-    this->cachedBytes = 0;
+    this->freeRanges.clear();
 }
 
 bool BufferCage::commit(uint64_t offset, uint64_t size) const
@@ -223,6 +220,42 @@ bool BufferCage::decommit(uint64_t offset, uint64_t size) const
     return decommitImpl(base, offset, size);
 }
 
+void BufferCage::freeRange(void* pointer, size_t size)
+{
+    if (!pointer || size == 0)
+        return;
+
+    uint64_t committedSize = alignUp(size, pageSize);
+    uintptr_t address = reinterpret_cast<uintptr_t>(pointer);
+    uintptr_t cageBase = reinterpret_cast<uintptr_t>(base);
+    uint64_t offset = address - cageBase;
+    decommit(offset, committedSize);
+
+    freeRanges.push_back({offset, committedSize});
+    std::sort(
+        freeRanges.begin(), freeRanges.end(),
+        [](const FreeRange& a, const FreeRange& b)
+        {
+            return a.offset < b.offset;
+        }
+    );
+
+    for (size_t i = 1; i < freeRanges.size();)
+    {
+        FreeRange& previous = freeRanges[i - 1];
+        const FreeRange& current = freeRanges[i];
+        if (previous.offset + previous.size == current.offset)
+        {
+            previous.size += current.size;
+            freeRanges.erase(freeRanges.begin() + i);
+        }
+        else
+        {
+            ++i;
+        }
+    }
+}
+
 void* BufferCage::frealloc(void* cage, void* pointer, size_t oldSize, size_t newSize, int type)
 {
     BufferCage* self = static_cast<BufferCage*>(cage);
@@ -230,24 +263,7 @@ void* BufferCage::frealloc(void* cage, void* pointer, size_t oldSize, size_t new
 
     if (newSize == 0)
     {
-        if (pointer && (oldSize != 0u))
-        {
-            uint64_t committedSize = alignUp(oldSize, self->pageSize);
-
-            if (committedSize <= kMaxCachedRangeSize && self->cachedRangeCount < kMaxCachedRanges &&
-                committedSize <= kMaxCachedBytes - self->cachedBytes)
-            {
-                self->cachedRanges[self->cachedRangeCount++] = {pointer, committedSize};
-                self->cachedBytes += committedSize;
-            }
-            else
-            {
-                uintptr_t address = reinterpret_cast<uintptr_t>(pointer);
-                uintptr_t base = reinterpret_cast<uintptr_t>(self->base);
-                uint64_t offset = address - base;
-                self->decommit(offset, committedSize);
-            }
-        }
+        self->freeRange(pointer, oldSize);
         return nullptr;
     }
 
@@ -257,15 +273,20 @@ void* BufferCage::frealloc(void* cage, void* pointer, size_t oldSize, size_t new
     uint64_t committedSize = alignUp(newSize, self->pageSize);
     void* result = nullptr;
 
-    // search from the end because ranges are inserted and normally reused in LIFO order
-    // exact-size reuse avoids fragmentation and splitting
-    for (size_t i = self->cachedRangeCount; i > 0; --i)
+    for (size_t i = 0; i < self->freeRanges.size(); ++i)
     {
-        if (self->cachedRanges[i - 1].size == committedSize)
+        FreeRange& range = self->freeRanges[i];
+        if (range.size >= committedSize)
         {
-            result = self->cachedRanges[i - 1].pointer;
-            self->cachedBytes -= committedSize;
-            self->cachedRanges[i - 1] = self->cachedRanges[--self->cachedRangeCount];
+            uint64_t offset = range.offset;
+            if (!self->commit(offset, committedSize))
+                return nullptr;
+
+            result = static_cast<char*>(self->base) + offset;
+            range.offset += committedSize;
+            range.size -= committedSize;
+            if (range.size == 0)
+                self->freeRanges.erase(self->freeRanges.begin() + i);
             break;
         }
     }

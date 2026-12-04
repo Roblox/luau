@@ -26,7 +26,7 @@ LUAU_DYNAMIC_FASTFLAGVARIABLE(DebugLuauReportReturnTypeVariadicWithTypeSuffix, f
 LUAU_FASTFLAGVARIABLE(LuauExportValueSyntax)
 LUAU_FLAGVERSION(LuauExportValueSyntax, 5)
 
-LUAU_FASTFLAGVARIABLE(DebugLuauNoInline)
+LUAU_FASTFLAGVARIABLE(LuauNoInline)
 LUAU_FASTFLAGVARIABLE(DebugLuauUserDefinedClasses)
 LUAU_FASTFLAGVARIABLE(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAGVARIABLE(LuauSingleTypeOptionalPackReturnsAttributeParens)
@@ -34,6 +34,7 @@ LUAU_FASTFLAGVARIABLE(LuauExperimentalIfLocalSyntax)
 LUAU_FLAGVERSION(LuauExperimentalIfLocalSyntax, 2)
 LUAU_FASTFLAGVARIABLE(LuauExperimentalWhileLocalSyntax)
 LUAU_FASTFLAGVARIABLE(LuauDeclarationFixCrashOnBadUnicode)
+LUAU_FASTFLAGVARIABLE(LuauTypeGroupInTypeArgumentsLocation)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 bool luau_telemetry_parsed_return_type_variadic_with_type_suffix = false;
@@ -103,7 +104,7 @@ AttributeEntry kAttributeEntries[] = {
 };
 
 std::pair<AttributeEntry, Luau::FValue<bool>&> kDebugAttributeEntries[] = {
-    {{"debugnoinline", AstAttr::Type::DebugNoinline, {}}, FFlag::DebugLuauNoInline},
+    {{"noinline", AstAttr::Type::NoInline, {}}, FFlag::LuauNoInline},
 };
 
 ParseError::ParseError(const Location& location, std::string message)
@@ -4959,7 +4960,9 @@ AstArray<AstTypeOrPack> Parser::parseTypeParams(Position* openingPosition, TempV
                         // parenthesized type.
                         auto parenthesizedType = explicitTypePack->typeList.types.data[0];
 
-                        AstTypeGroup* typeGroup = allocator.alloc<AstTypeGroup>(parenthesizedType->location, parenthesizedType);
+                        Location groupLocation =
+                            FFlag::LuauTypeGroupInTypeArgumentsLocation ? Location(begin, lexer.previousLocation()) : parenthesizedType->location;
+                        AstTypeGroup* typeGroup = allocator.alloc<AstTypeGroup>(groupLocation, parenthesizedType);
 
                         if (options.storeCstData)
                         {

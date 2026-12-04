@@ -18,8 +18,6 @@
 #include <string>
 
 
-LUAU_FASTFLAGVARIABLE(LuauBetterInferredGenericNames)
-
 /*
  * Enables increasing levels of verbosity for Luau type names when stringifying.
  * After level 2, test cases will break unpredictably because a pointer to their
@@ -214,7 +212,7 @@ struct StringifierState
         if (!n.empty())
             return n;
 
-        const bool isForGeneric = FFlag::LuauBetterInferredGenericNames ? nullptr != get<GenericType>(follow(ty)) : false;
+        const bool isForGeneric = nullptr != get<GenericType>(follow(ty));
 
         for (int count = 0; count < 256; ++count)
         {
@@ -239,7 +237,7 @@ struct StringifierState
         if (!n.empty())
             return n;
 
-        const bool isForGeneric = FFlag::LuauBetterInferredGenericNames ? nullptr != get<GenericTypePack>(follow(ty)) : false;
+        const bool isForGeneric = nullptr != get<GenericTypePack>(follow(ty));
 
         for (int count = 0; count < 256; ++count)
         {
@@ -2055,6 +2053,8 @@ std::string toString(const Constraint& constraint, ToStringOptions& opts)
             std::string s = tos(c.resultType) + " ~ hasProp " + tos(c.subjectType) + ", \"" + c.prop + "\" ";
             if (c.inConditional)
                 s += " (inConditional)";
+            if (FFlag::DebugLuauUserDefinedClasses && c.privateField)
+                s += " (privateField)";
             return s;
         }
         else if constexpr (std::is_same_v<T, HasIndexerConstraint>)
@@ -2062,7 +2062,12 @@ std::string toString(const Constraint& constraint, ToStringOptions& opts)
             return tos(c.resultType) + " ~ hasIndexer " + tos(c.subjectType) + " " + tos(c.indexType);
         }
         else if constexpr (std::is_same_v<T, AssignPropConstraint>)
-            return tos(c.propType) + " ~ assignProp " + tos(c.lhsType) + " " + c.propName + " " + tos(c.rhsType);
+        {
+            std::string s = tos(c.propType) + " ~ assignProp " + tos(c.lhsType) + " " + c.propName + " " + tos(c.rhsType);
+            if (FFlag::DebugLuauUserDefinedClasses && c.privateField)
+                s += " (privateField)";
+            return s;
+        }
         else if constexpr (std::is_same_v<T, AssignIndexConstraint>)
             return "assignIndex " + tos(c.lhsType) + " " + tos(c.indexType) + " " + tos(c.rhsType);
         else if constexpr (std::is_same_v<T, UnpackConstraint>)

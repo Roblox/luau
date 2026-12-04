@@ -1,0 +1,23 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_access_result_is_not_reused_for_public_access.luau(18,12): TypeError: Attempt to access private property of class 'Money' outside a method of that class
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_result_is_not_reused_for_public_access.luau:18: this object does not have a key named '_cents'
+stacktrace:
+./analysis/classes/private_access_result_is_not_reused_for_public_access.luau:18 function outside
+./analysis/classes/private_access_result_is_not_reused_for_public_access.luau:23
+'''
+
+[flags-off]
+strict = '''
+./analysis/classes/private_access_result_is_not_reused_for_public_access.luau(18,12): TypeError: Attempt to access private property of class 'Money' outside a method of that class
+'''
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_result_is_not_reused_for_public_access.luau:18: this object does not have a key named '_cents'
+stacktrace:
+./analysis/classes/private_access_result_is_not_reused_for_public_access.luau:18 function outside
+./analysis/classes/private_access_result_is_not_reused_for_public_access.luau:23
+'''

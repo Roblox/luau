@@ -7,9 +7,9 @@
 #include "ltable.h"
 #include "lgc.h"
 #include "lnumutils.h"
+#include "lmem.h"
 #include "ldo.h"
 #include "lbuffer.h"
-#include "lvector.h"
 
 #include <math.h>
 #include <string.h>

@@ -1,0 +1,19 @@
+[flags-on]
+strict = ""
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_on_any_of_enclosing_class_private_name.luau:13: attempt to access private field of a table value
+stacktrace:
+./analysis/classes/private_access_on_any_of_enclosing_class_private_name.luau:13 function read
+./analysis/classes/private_access_on_any_of_enclosing_class_private_name.luau:17
+'''
+
+[flags-off]
+strict = ""
+nonstrict = ""
+runtime = '''
+./analysis/classes/private_access_on_any_of_enclosing_class_private_name.luau:13: attempt to access private field of a table value
+stacktrace:
+./analysis/classes/private_access_on_any_of_enclosing_class_private_name.luau:13 function read
+./analysis/classes/private_access_on_any_of_enclosing_class_private_name.luau:17
+'''

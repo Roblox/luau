@@ -1,0 +1,13 @@
+[flags-on]
+strict = '''
+./analysis/classes/private_prop_assignment_of_wrong_type_through_optional_receiver.luau(12,9): TypeError: Value of type 'Money?' could be nil
+'''
+nonstrict = ""
+runtime = ""
+
+[flags-off]
+strict = '''
+./analysis/classes/private_prop_assignment_of_wrong_type_through_optional_receiver.luau(12,9): TypeError: Value of type 'Money?' could be nil
+'''
+nonstrict = ""
+runtime = ""

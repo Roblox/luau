@@ -12,7 +12,6 @@
 #include "ludata.h"
 #include "lbuffer.h"
 #include "lclass.h"
-#include "lvector.h"
 
 #include <string.h>
 
@@ -20,11 +19,9 @@
 
 LUAU_FASTFLAGVARIABLE(LuauGcTraceUdata)
 LUAU_FLAGVERSION(LuauGcTraceUdata, 5)
-LUAU_FASTFLAG(LuauCoroutineFinally)
 LUAU_DYNAMIC_FASTFLAGVARIABLE(LuauGcHeapShrinkFix, false)
 LUAU_FASTFLAGVARIABLE(LuauRuntimeFeedback)
 LUAU_FLAGVERSION(LuauRuntimeFeedback, 2)
-LUAU_FASTFLAG(LuauBufferSweep)
 LUAU_FASTFLAG(LuauLoadExplicitGcDisable)
 
 /*
@@ -133,8 +130,6 @@ LUAU_FASTFLAG(LuauLoadExplicitGcDisable)
         if (LUAU_UNLIKELY(!!interrupt)) \
             interrupt(L, state); \
     }
-
-#define maskmarks cast_byte(~(bitmask(BLACKBIT) | WHITEBITS))
 
 #define makewhite(g, x) ((x)->gch.marked = cast_byte(((x)->gch.marked & maskmarks) | luaC_white(g)))
 
@@ -466,7 +461,7 @@ static void traversestack(global_State* g, lua_State* l)
     if (l->namecall)
         stringmark(l->namecall);
 
-    if (FFlag::LuauCoroutineFinally && l->finalizers)
+    if (l->finalizers)
         markobject(g, l->finalizers);
 
     for (StkId o = l->stack; o < l->top; o++)
@@ -812,7 +807,7 @@ static void freeobj(lua_State* L, GCObject* o, lua_Page* page)
         luaU_freeudata(L, gco2u(o), page);
         break;
     case LUA_TVECTOR:
-        luaVec_freevector(L, gco2vec(o), page);
+        luaM_freevector(L, gco2vec(o), page);
         break;
     case LUA_TBUFFER:
         luaB_freebuffer(L, gco2buf(o), page);
@@ -1116,13 +1111,10 @@ static size_t atomic(lua_State* L)
     g->sweepgcopage = g->allgcopages;
     g->sweepgcopage_cage = g->allgcopages_cage;
 
-    if (FFlag::LuauBufferSweep)
-    {
-        g->sweeppageset = 0;
+    g->sweeppageset = 0;
 
-        for (int i = 0; i < TAGGED_PAGESET_SIZE; i++)
-            g->taggedpageset[i].sweeppage = g->taggedpageset[i].allpages;
-    }
+    for (int i = 0; i < TAGGED_PAGESET_SIZE; i++)
+        g->taggedpageset[i].sweeppage = g->taggedpageset[i].allpages;
 
     g->gcstate = GCSsweep;
 
@@ -1167,17 +1159,10 @@ static int sweepgcopage(lua_State* L, lua_Page* page)
         {
             LUAU_ASSERT(isdead(g, gco));
 
-            if (FFlag::LuauBufferSweep)
-            {
-                if (Type == -1)
-                    freeobj(L, gco, page);
-                else
-                    freeobjtagged<Type>(L, gco, page);
-            }
-            else
-            {
+            if (Type == -1)
                 freeobj(L, gco, page);
-            }
+            else
+                freeobjtagged<Type>(L, gco, page);
 
             // if the last block was removed, page would be removed as well
             if (--busyBlocks == 0)
@@ -1203,6 +1188,9 @@ static size_t sweeppageset(lua_State* L, lua_Page*& pageset, size_t cost, size_t
             break;
         case LUA_TBUFFER:
             steps = sweepgcopage<LUA_TBUFFER>(L, pageset);
+            break;
+        case LUA_TVECTOR:
+            steps = luaM_sweepvectorpage(L, pageset, otherwhite(L->global), luaC_white(L->global));
             break;
         default:
             LUAU_ASSERT(!"unexpected sweep pageset type");
@@ -1284,75 +1272,35 @@ static size_t gcstep(lua_State* L, size_t limit)
     }
     case GCSsweep:
     {
-        if (FFlag::LuauBufferSweep)
+        bool done = false;
+
+        while (cost < limit && !done)
         {
-            bool done = false;
-
-            while (cost < limit && !done)
-            {
-                if (g->sweepgcopage)
-                    cost = sweeppageset(L, g->sweepgcopage, cost, limit, -1);
-                else if (g->sweepgcopage_cage)
-                    cost = sweeppageset(L, g->sweepgcopage_cage, cost, limit, -1);
-                else if (g->sweeppageset < TAGGED_PAGESET_SIZE && g->taggedpageset[g->sweeppageset].sweeppage)
-                    cost = sweeppageset(L, g->taggedpageset[g->sweeppageset].sweeppage, cost, limit, g->sweeppageset + TAGGED_PAGESET_BASE);
-                else if (g->sweeppageset < TAGGED_PAGESET_SIZE)
-                    g->sweeppageset++;
-                else
-                    done = true;
-            }
-
-            // nothing more to sweep?
-            if (done)
-            {
-                // don't forget to visit main thread, it's the only object not allocated in GCO pages
-                LUAU_ASSERT(!isdead(g, obj2gco(g->mainthread)));
-                makewhite(g, obj2gco(g->mainthread)); // make it white (for next cycle)
-
-                shrinkbuffers(L);
-
-                g->gcstate = GCSpause; // end collection
-
-                if (FFlag::LuauRuntimeFeedback && g->ecb.commitfunctions)
-                    g->ecb.commitfunctions(g->mainthread);
-            }
+            if (g->sweepgcopage)
+                cost = sweeppageset(L, g->sweepgcopage, cost, limit, -1);
+            else if (g->sweepgcopage_cage)
+                cost = sweeppageset(L, g->sweepgcopage_cage, cost, limit, -1);
+            else if (g->sweeppageset < TAGGED_PAGESET_SIZE && g->taggedpageset[g->sweeppageset].sweeppage)
+                cost = sweeppageset(L, g->taggedpageset[g->sweeppageset].sweeppage, cost, limit, g->sweeppageset + TAGGED_PAGESET_BASE);
+            else if (g->sweeppageset < TAGGED_PAGESET_SIZE)
+                g->sweeppageset++;
+            else
+                done = true;
         }
-        else
+
+        // nothing more to sweep?
+        if (done)
         {
-            while (g->sweepgcopage && cost < limit)
-            {
-                lua_Page* next = luaM_getnextpage(g->sweepgcopage); // page sweep might destroy the page
+            // don't forget to visit main thread, it's the only object not allocated in GCO pages
+            LUAU_ASSERT(!isdead(g, obj2gco(g->mainthread)));
+            makewhite(g, obj2gco(g->mainthread)); // make it white (for next cycle)
 
-                int steps = sweepgcopage(L, g->sweepgcopage);
+            shrinkbuffers(L);
 
-                g->sweepgcopage = next;
-                cost += static_cast<size_t>(steps * GC_SWEEPPAGESTEPCOST);
-            }
+            g->gcstate = GCSpause; // end collection
 
-            while (g->sweepgcopage_cage && cost < limit)
-            {
-                lua_Page* next = luaM_getnextpage(g->sweepgcopage_cage); // page sweep might destroy the page
-
-                int steps = sweepgcopage(L, g->sweepgcopage_cage);
-
-                g->sweepgcopage_cage = next;
-                cost += static_cast<size_t>(steps * GC_SWEEPPAGESTEPCOST);
-            }
-
-            // nothing more to sweep?
-            if (g->sweepgcopage == NULL && g->sweepgcopage_cage == NULL)
-            {
-                // don't forget to visit main thread, it's the only object not allocated in GCO pages
-                LUAU_ASSERT(!isdead(g, obj2gco(g->mainthread)));
-                makewhite(g, obj2gco(g->mainthread)); // make it white (for next cycle)
-
-                shrinkbuffers(L);
-
-                g->gcstate = GCSpause; // end collection
-
-                if (FFlag::LuauRuntimeFeedback && g->ecb.commitfunctions)
-                    g->ecb.commitfunctions(g->mainthread);
-            }
+            if (FFlag::LuauRuntimeFeedback && g->ecb.commitfunctions)
+                g->ecb.commitfunctions(g->mainthread);
         }
         break;
     }
@@ -1515,13 +1463,10 @@ void luaC_fullgc(lua_State* L)
         g->sweepgcopage = g->allgcopages;
         g->sweepgcopage_cage = g->allgcopages_cage;
 
-        if (FFlag::LuauBufferSweep)
-        {
-            g->sweeppageset = 0;
+        g->sweeppageset = 0;
 
-            for (int i = 0; i < TAGGED_PAGESET_SIZE; i++)
-                g->taggedpageset[i].sweeppage = g->taggedpageset[i].allpages;
-        }
+        for (int i = 0; i < TAGGED_PAGESET_SIZE; i++)
+            g->taggedpageset[i].sweeppage = g->taggedpageset[i].allpages;
 
         // reset other collector lists
         g->gray = NULL;
