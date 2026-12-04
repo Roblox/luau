@@ -27,6 +27,8 @@ LUAU_FASTINTVARIABLE(DebugLuauTypeFunctionRuntimeHeapLimit, 0)
 
 LUAU_DYNAMIC_FASTINT(LuauTypeFunctionSerdeIterationLimit)
 
+LUAU_FASTFLAGVARIABLE(LuauTypeFunctionTableEqualityChecksPropNames)
+
 namespace Luau
 {
 
@@ -2242,6 +2244,9 @@ bool areEqual(AreEqualState& seen, const TypeFunctionTableType& lhs, const TypeF
 
     while (l != lhs.props.end())
     {
+        if (FFlag::LuauTypeFunctionTableEqualityChecksPropNames && l->first != r->first)
+            return false;
+
         if ((l->second.readTy && !r->second.readTy) || (!l->second.readTy && r->second.readTy))
             return false;
 
